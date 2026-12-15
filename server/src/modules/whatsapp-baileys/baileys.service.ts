@@ -12,6 +12,9 @@ import { groqAgentService } from '../groq-agent/groq-agent.service';
 import { aiWhatsappService } from '../ai-whatsapp/ai-whatsapp.service';
 
 const PRIMARY_TENANT_ID = 'd3b07384-d113-4e00-a548-e8fa89b33a59';
+export const AI_WA_MATE_SESSION_ID = 'ai-whatsapp-mate';
+
+const isUuidKey = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
 type BaileysStatus = 'DISCONNECTED' | 'CONNECTING' | 'QR_READY' | 'CONNECTED';
 
@@ -44,6 +47,17 @@ export class BaileysService {
       CREATE TABLE IF NOT EXISTS whatsapp_baileys_sessions (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         tenant_id uuid NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE CASCADE,
+        status varchar(50) NOT NULL DEFAULT 'DISCONNECTED',
+        linked_phone varchar(50),
+        linked_jid varchar(150),
+        push_name varchar(150),
+        auth_dir varchar(500) NOT NULL DEFAULT './data/baileys_auth',
+        last_connected_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS whatsapp_baileys_channel_sessions (
+        channel_key varchar(120) PRIMARY KEY,
         status varchar(50) NOT NULL DEFAULT 'DISCONNECTED',
         linked_phone varchar(50),
         linked_jid varchar(150),
@@ -116,6 +130,35 @@ export class BaileysService {
   ) {
     await this.ensureTable();
     const authDir = this.getAuthDir(tenantId);
+    if (!isUuidKey(tenantId)) {
+      const existingRes = await pool.query(
+        `SELECT * FROM whatsapp_baileys_channel_sessions WHERE channel_key = $1 LIMIT 1`,
+        [tenantId]
+      );
+      const ex = existingRes.rows[0];
+      if (!ex) {
+        await pool.query(
+          `INSERT INTO whatsapp_baileys_channel_sessions (channel_key, status, linked_phone, linked_jid, push_name, auth_dir, last_connected_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [tenantId, patch.status, patch.linkedPhone ?? null, patch.linkedJid ?? null, patch.pushName ?? null, authDir, patch.lastConnectedAt ?? null]
+        );
+      } else {
+        await pool.query(
+          `UPDATE whatsapp_baileys_channel_sessions
+           SET status = $2, linked_phone = $3, linked_jid = $4, push_name = $5, last_connected_at = $6, updated_at = NOW()
+           WHERE channel_key = $1`,
+          [
+            tenantId,
+            patch.status,
+            patch.linkedPhone !== undefined ? patch.linkedPhone : ex.linked_phone,
+            patch.linkedJid !== undefined ? patch.linkedJid : ex.linked_jid,
+            patch.pushName !== undefined ? patch.pushName : ex.push_name,
+            patch.lastConnectedAt !== undefined ? patch.lastConnectedAt : ex.last_connected_at,
+          ]
+        );
+      }
+      return;
+    }
     const [existing] = await db
       .select()
       .from(whatsappBaileysSessions)
@@ -151,11 +194,28 @@ export class BaileysService {
   async getStatus(tenantId: string = PRIMARY_TENANT_ID) {
     await this.ensureTable();
     const rt = this.getOrCreateRuntime(tenantId);
-    const [dbRow] = await db
-      .select()
-      .from(whatsappBaileysSessions)
-      .where(eq(whatsappBaileysSessions.tenantId, tenantId))
-      .limit(1);
+    let dbRow: { linkedPhone?: string | null; linkedJid?: string | null; pushName?: string | null; lastConnectedAt?: Date | null } | undefined;
+    if (!isUuidKey(tenantId)) {
+      const chRes = await pool.query(
+        `SELECT linked_phone, linked_jid, push_name, last_connected_at FROM whatsapp_baileys_channel_sessions WHERE channel_key = $1 LIMIT 1`,
+        [tenantId]
+      );
+      if (chRes.rows[0]) {
+        dbRow = {
+          linkedPhone: chRes.rows[0].linked_phone,
+          linkedJid: chRes.rows[0].linked_jid,
+          pushName: chRes.rows[0].push_name,
+          lastConnectedAt: chRes.rows[0].last_connected_at,
+        };
+      }
+    } else {
+      const [row] = await db
+        .select()
+        .from(whatsappBaileysSessions)
+        .where(eq(whatsappBaileysSessions.tenantId, tenantId))
+        .limit(1);
+      dbRow = row;
+    }
 
     return {
       status: rt.status,
@@ -425,11 +485,14 @@ export class BaileysService {
       content: displayContent,
     });
 
+    const rawPush = String(msg.pushName || '').trim();
+    const validPushName = /[a-zA-Z\u0900-\u097F]{2,}/.test(rawPush) ? rawPush : undefined;
+
     // First check if sender belongs to an active AI WhatsApp Mate outreach campaign (2-way customer recovery chat)
     const waCampReply = await aiWhatsappService
       .handleInboundCampaignReply({
         phone: e164Phone,
-        senderName: msg.pushName || undefined,
+        senderName: validPushName,
         incomingText: text,
       })
       .catch(() => ({ handled: false } as any));
@@ -442,6 +505,11 @@ export class BaileysService {
           senderName: msg.pushName || e164Phone,
         });
       }
+      return;
+    }
+
+    // Dedicated customer-facing AI WhatsApp Mate QR session must NEVER fall back to internal executive Groq assistant
+    if (tenantId === AI_WA_MATE_SESSION_ID) {
       return;
     }
 
@@ -656,6 +724,19 @@ export class BaileysService {
           );
         }
       }
+      const chRows = await pool
+        .query(`SELECT channel_key FROM whatsapp_baileys_channel_sessions`)
+        .then((r) => r.rows)
+        .catch(() => []);
+      for (const ch of chRows) {
+        const key = String(ch.channel_key || '');
+        if (!key) continue;
+        const credsPath = path.join(this.getAuthDir(key), 'creds.json');
+        if (fs.existsSync(credsPath)) {
+          console.log(`[Baileys] Restoring channel WhatsApp session (${key})...`);
+          this.connect(key).catch((err) => console.warn('[Baileys Channel Boot Restore Failed]:', err?.message));
+        }
+      }
       if (!seen.has(PRIMARY_TENANT_ID)) {
         const fallbackCreds = path.join(this.getAuthDir(PRIMARY_TENANT_ID), 'creds.json');
         if (fs.existsSync(fallbackCreds)) {
@@ -672,5 +753,7 @@ export class BaileysService {
 export const baileysService = new BaileysService();
 aiWhatsappService.registerTransport({
   getStatus: (tenantId) => baileysService.getStatus(tenantId),
+  connect: (tenantId) => baileysService.connect(tenantId),
+  disconnect: (tenantId) => baileysService.disconnect(tenantId),
   sendTextMessage: (tenantId, rawPhone, text, meta) => baileysService.sendTextMessage(tenantId, rawPhone, text, meta),
 });

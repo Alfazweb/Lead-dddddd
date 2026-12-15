@@ -35,8 +35,8 @@ const WORKSPACE_CATALOG: CompanyMeta[] = [
     name: 'GlobalInch Technologies',
     shortName: 'GlobalInch',
     categories: [
-      { code: 'VASTU_REPORT', label: 'Vastu Wheel Report', hasLive: true, countHint: '268 Live' },
-      { code: 'PALMISTRY', label: 'Palmistry & AI', hasLive: false, countHint: '0' },
+      { code: 'VASTU_REPORT', label: 'Vastu Wheel Report', hasLive: true, countHint: 'Live' },
+      { code: 'PALMISTRY', label: 'Palmistry & AI', hasLive: true, countHint: 'Live' },
     ],
   },
   {
@@ -44,9 +44,9 @@ const WORKSPACE_CATALOG: CompanyMeta[] = [
     name: 'Vastu Shikhar',
     shortName: 'Vastu Shikhar',
     categories: [
-      { code: 'ASTROLOGY', label: 'Astrology', hasLive: false, countHint: '0' },
+      { code: 'ASTROLOGY', label: 'Astrology', hasLive: true, countHint: 'Live' },
       { code: 'VASTU', label: 'Vastu Architecture', hasLive: true, countHint: 'Live' },
-      { code: 'CONSULTANCY', label: 'Consultancy', hasLive: false, countHint: '0' },
+      { code: 'CONSULTANCY', label: 'Consultancy', hasLive: true, countHint: 'Live' },
     ],
   },
   {
@@ -54,7 +54,7 @@ const WORKSPACE_CATALOG: CompanyMeta[] = [
     name: 'Mango Tree Tech',
     shortName: 'Mango Tree',
     categories: [
-      { code: 'ASTROSHI', label: 'Astroshi Spiritual', hasLive: false, countHint: '0' },
+      { code: 'ASTROSHI', label: 'Astroshi Spiritual', hasLive: true, countHint: 'Live' },
     ],
   },
   {

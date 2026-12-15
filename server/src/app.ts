@@ -26,6 +26,7 @@ import { groqAgentRoutes } from './modules/groq-agent/groq-agent.routes';
 import { aiTelemateSandboxRoutes } from './modules/ai-telemate-sandbox/ai-telemate-sandbox.routes';
 import { aiVoiceRoutes } from './modules/ai-voice/ai-voice.routes';
 import { aiWhatsappRoutes } from './modules/ai-whatsapp/ai-whatsapp.routes';
+import { noPaymentLeadsRoutes } from './modules/no-payment-leads/no-payment-leads.routes';
 
 export function buildApp(): FastifyInstance {
   const app = Fastify({
@@ -176,6 +177,7 @@ export function buildApp(): FastifyInstance {
   app.register(aiTelemateSandboxRoutes);
   app.register(aiVoiceRoutes);
   app.register(aiWhatsappRoutes);
+  app.register(noPaymentLeadsRoutes);
 
   return app;
 }

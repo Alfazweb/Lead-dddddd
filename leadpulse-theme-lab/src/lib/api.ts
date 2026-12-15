@@ -1,6 +1,6 @@
 /**
  * LeadPulse Enterprise API Client
- * Connects frontend Next.js to Fastify Backend (http://localhost:4000/api/v1)
+ * Connects frontend Next.js to Fastify Backend (http://localhost:4001/api/v1)
  */
 
 function resolveApiBaseUrl(): string {
@@ -9,10 +9,10 @@ function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
     if (host !== 'localhost' && host !== '127.0.0.1') {
-      return 'https://lead-management-4d3h.vercel.app/api/v1';
+      return 'https://lead-dddddd.vercel.app/api/v1';
     }
   }
-  return 'http://localhost:4000/api/v1';
+  return 'http://localhost:4001/api/v1';
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
@@ -132,25 +132,10 @@ export class ApiClient {
   }
 
   /**
-   * Currently GlobalInch -> Vastu Wheel Report and Vastu Shikhar -> Vastu
-   * have live synced PostgreSQL + Meta + Razorpay telemetry.
+   * All companies & categories are now backed by isolated 4-month Before/After demo telemetry.
    */
   isWorkspaceActiveWithData(): boolean {
-    if (!this.hasWorkspaceDataAccess()) return false;
-    if (this.workspaceCompany === 'ALL') return true;
-    if (this.workspaceCompany === 'GLOBALINCH') {
-      if (this.workspaceCategories.includes('ALL') || this.workspaceCategories.includes('VASTU_REPORT')) {
-        return true;
-      }
-      return this.workspaceCategory === 'VASTU_REPORT' || this.workspaceCategory === 'ALL';
-    }
-    if (this.workspaceCompany === 'VASTU_SHIKHAR') {
-      if (this.workspaceCategories.includes('ALL') || this.workspaceCategories.includes('VASTU')) {
-        return true;
-      }
-      return this.workspaceCategory === 'VASTU' || this.workspaceCategory === 'ALL';
-    }
-    return false;
+    return this.hasWorkspaceDataAccess();
   }
 
   constructor(baseUrl: string = API_BASE_URL) {
@@ -195,7 +180,7 @@ export class ApiClient {
   }
 
   private getEffectiveBaseUrl(): string {
-    if (this.baseUrl && !this.baseUrl.includes('localhost:4000')) {
+    if (this.baseUrl && !this.baseUrl.includes('localhost:4001')) {
       return this.baseUrl;
     }
     return resolveApiBaseUrl();
@@ -376,6 +361,9 @@ export class ApiClient {
       isPaginatedTableEndpoint ||
       endpoint.includes('/whatsapp-ai/') ||
       endpoint.includes('/whatsapp-baileys/') ||
+      endpoint.includes('/ai-whatsapp/qr/') ||
+      endpoint.includes('/ai-whatsapp/outreach-wall') ||
+      endpoint.includes('/no-payment-leads') ||
       endpoint.includes('/health');
 
     // Mutation clears SWR cache immediately so fresh updates show everywhere
@@ -797,6 +785,22 @@ export class ApiClient {
     this.appendWorkspaceParams(sp);
     const q = sp.toString();
     return this.request(`/journeys/rebuild${q ? `?${q}` : ''}`, { method: 'POST' });
+  }
+
+  async getBeforeAfterComparison(params: {
+    beforeStart?: string;
+    beforeEnd?: string;
+    afterStart?: string;
+    afterEnd?: string;
+  } = {}): Promise<any> {
+    const sp = new URLSearchParams();
+    this.appendWorkspaceParams(sp);
+    if (params.beforeStart) sp.set('beforeStart', params.beforeStart);
+    if (params.beforeEnd) sp.set('beforeEnd', params.beforeEnd);
+    if (params.afterStart) sp.set('afterStart', params.afterStart);
+    if (params.afterEnd) sp.set('afterEnd', params.afterEnd);
+    const q = sp.toString();
+    return this.request(`/journeys/before-after${q ? `?${q}` : ''}`);
   }
 
   async getJourneyAnalytics(params: { excludeTests?: boolean; startDate?: string; endDate?: string } = {}): Promise<any> {
@@ -1504,6 +1508,91 @@ export class ApiClient {
         handoffMode,
       }),
     });
+  }
+
+  async getAiWaQrStatus(): Promise<any> {
+    return this.request('/ai-whatsapp/qr/status');
+  }
+
+  async connectAiWaQr(): Promise<any> {
+    return this.request('/ai-whatsapp/qr/connect', { method: 'POST' });
+  }
+
+  async disconnectAiWaQr(): Promise<any> {
+    return this.request('/ai-whatsapp/qr/disconnect', { method: 'POST' });
+  }
+
+  async getOutreachWall(): Promise<any> {
+    return this.request('/ai-whatsapp/outreach-wall');
+  }
+
+  async saveOutreachWall(body: {
+    wallEnabled?: boolean;
+    strictAllowlistOnly?: boolean;
+    autoCallNewRows?: boolean;
+    autoWaAfterCall?: boolean;
+    callDelayMinutes?: number;
+    waDelayMinutes?: number;
+    allowedPhones?: string[] | string;
+    lockCurrentDataNow?: boolean;
+  }): Promise<any> {
+    return this.request('/ai-whatsapp/outreach-wall', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  async lockOutreachWallNow(): Promise<any> {
+    return this.request('/ai-whatsapp/outreach-wall/lock-now', { method: 'POST' });
+  }
+
+  async triggerLiveRowTest(body: {
+    phone: string;
+    customerName?: string;
+    amountInr?: number;
+  }): Promise<any> {
+    return this.request('/ai-whatsapp/outreach-wall/trigger-live-row', {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        ...body,
+      }),
+    });
+  }
+
+  async getNoPaymentLeads(params?: {
+    companyCode?: string;
+    categoryCode?: string;
+    page?: number;
+    limit?: number;
+    search?: string;
+    aiCallStatus?: string;
+    landingFunnel?: string;
+    reportLanguage?: string;
+    metaCampaignId?: string;
+    placement?: string;
+  }): Promise<any> {
+    const p = new URLSearchParams();
+    p.set('companyCode', params?.companyCode || 'ALL');
+    p.set('categoryCode', params?.categoryCode || 'ALL');
+    if (params?.page) p.set('page', String(params.page));
+    if (params?.limit) p.set('limit', String(params.limit));
+    if (params?.search) p.set('search', params.search);
+    if (params?.aiCallStatus) p.set('aiCallStatus', params.aiCallStatus);
+    if (params?.landingFunnel) p.set('landingFunnel', params.landingFunnel);
+    if (params?.reportLanguage) p.set('reportLanguage', params.reportLanguage);
+    if (params?.metaCampaignId) p.set('metaCampaignId', params.metaCampaignId);
+    if (params?.placement) p.set('placement', params.placement);
+    return this.request(`/no-payment-leads?${p.toString()}`);
+  }
+
+  async deleteNoPaymentLead(id: string): Promise<any> {
+    return this.request(`/no-payment-leads/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async deleteJourneyByPhone(phone: string): Promise<any> {
+    return this.request(`/journeys/by-phone/${encodeURIComponent(phone)}`, { method: 'DELETE' });
   }
 
   async getAiWaAccounts(): Promise<any> {

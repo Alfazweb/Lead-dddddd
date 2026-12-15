@@ -57,66 +57,47 @@ export const MasterGatewayPortal: React.FC = () => {
   const [activeCategoryHover, setActiveCategoryHover] = useState<string>('VASTU_REPORT');
 
   // Live PostgreSQL Stats for Gateway Cards (strictly hydrated from backend DB)
-  const [globalInchStats, setGlobalInchStats] = useState<{
-    journeys: number;
-    captured: number;
-    revenue: number;
-    spend: number;
-    roas: number;
-  }>({
-    journeys: 0,
-    captured: 0,
-    revenue: 0,
-    spend: 0,
-    roas: 0,
-  });
-  const [vastuShikharStats, setVastuShikharStats] = useState<{
-    journeys: number;
-    captured: number;
-    revenue: number;
-    spend: number;
-    roas: number;
-  }>({
-    journeys: 0,
-    captured: 0,
-    revenue: 0,
-    spend: 0,
-    roas: 0,
-  });
+  const [gatewayStatsMap, setGatewayStatsMap] = useState<Record<string, { journeys: number; captured: number; revenue: number; spend: number; roas: number }>>({});
+  const getStat = (comp: string, cat: string) =>
+    gatewayStatsMap[`${comp}.${cat}`] || { journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 };
+  const globalInchStats = getStat('GLOBALINCH', 'VASTU_REPORT');
+  const palmistryStats = getStat('GLOBALINCH', 'PALMISTRY');
+  const vastuShikharStats = getStat('VASTU_SHIKHAR', 'VASTU');
+  const astrologyStats = getStat('VASTU_SHIKHAR', 'ASTROLOGY');
+  const consultancyStats = getStat('VASTU_SHIKHAR', 'CONSULTANCY');
+  const astroshiStats = getStat('MANGO_TREE', 'ASTROSHI');
 
   useEffect(() => {
     if (authUser && (appStage === 'COMPANY_SELECT' || appStage === 'CATEGORY_SELECT')) {
       themeLabApi
         .getGatewayPreviewStats()
         .then((res) => {
-          const gi = res?.GLOBALINCH?.VASTU_REPORT;
-          const vs = res?.VASTU_SHIKHAR?.VASTU;
-          if (gi) {
-            setGlobalInchStats({
-              journeys: Number(gi.journeys || 0),
-              captured: Number(gi.captured || 0),
-              revenue: Math.round(Number(gi.revenue || 0)),
-              spend: Math.round(Number(gi.spend || 0)),
-              roas: Number(gi.roas || 0),
-            });
+          const next: Record<string, { journeys: number; captured: number; revenue: number; spend: number; roas: number }> = {};
+          const keys: Array<[string, string]> = [
+            ['GLOBALINCH', 'VASTU_REPORT'],
+            ['GLOBALINCH', 'PALMISTRY'],
+            ['VASTU_SHIKHAR', 'VASTU'],
+            ['VASTU_SHIKHAR', 'ASTROLOGY'],
+            ['VASTU_SHIKHAR', 'CONSULTANCY'],
+            ['MANGO_TREE', 'ASTROSHI'],
+          ];
+          for (const [comp, cat] of keys) {
+            const d = res?.[comp]?.[cat];
+            if (d) {
+              next[`${comp}.${cat}`] = {
+                journeys: Number(d.journeys || 0),
+                captured: Number(d.captured || 0),
+                revenue: Math.round(Number(d.revenue || 0)),
+                spend: Math.round(Number(d.spend || 0)),
+                roas: Number(d.roas || 0),
+              };
+            }
           }
-          if (vs) {
-            setVastuShikharStats({
-              journeys: Number(vs.journeys || 0),
-              captured: Number(vs.captured || 0),
-              revenue: Math.round(Number(vs.revenue || 0)),
-              spend: Math.round(Number(vs.spend || 0)),
-              roas: Number(vs.roas || 0),
-            });
-          }
+          setGatewayStatsMap(next);
         })
-        .catch(() => {
-          setGlobalInchStats({ journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 });
-          setVastuShikharStats({ journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 });
-        });
+        .catch(() => setGatewayStatsMap({}));
     } else {
-      setGlobalInchStats({ journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 });
-      setVastuShikharStats({ journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 });
+      setGatewayStatsMap({});
     }
   }, [appStage, authUser]);
 
@@ -420,15 +401,39 @@ export const MasterGatewayPortal: React.FC = () => {
   // PAGE 2: SELECT OPERATING COMPANY (POST-LOGIN — STEP 1 OF 2)
   // =========================================================================
   if (appStage === 'COMPANY_SELECT') {
-    const combinedJourneys =
-      (canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.journeys : 0) +
-      (canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.journeys : 0);
-    const combinedRevenue =
-      (canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.revenue : 0) +
-      (canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.revenue : 0);
-    const combinedSpend =
-      (canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.spend : 0) +
-      (canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.spend : 0);
+    const sumField = (items: Array<{ journeys: number; revenue: number; spend: number }>, field: 'journeys' | 'revenue' | 'spend') =>
+      items.reduce((acc, s) => acc + s[field], 0);
+    const vsAll = {
+      journeys:
+        (canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.journeys : 0) +
+        (canAccessCategory('VASTU_SHIKHAR', 'ASTROLOGY') ? astrologyStats.journeys : 0) +
+        (canAccessCategory('VASTU_SHIKHAR', 'CONSULTANCY') ? consultancyStats.journeys : 0),
+      revenue:
+        (canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.revenue : 0) +
+        (canAccessCategory('VASTU_SHIKHAR', 'ASTROLOGY') ? astrologyStats.revenue : 0) +
+        (canAccessCategory('VASTU_SHIKHAR', 'CONSULTANCY') ? consultancyStats.revenue : 0),
+      spend:
+        (canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.spend : 0) +
+        (canAccessCategory('VASTU_SHIKHAR', 'ASTROLOGY') ? astrologyStats.spend : 0) +
+        (canAccessCategory('VASTU_SHIKHAR', 'CONSULTANCY') ? consultancyStats.spend : 0),
+    };
+    const giAll = {
+      journeys:
+        (canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.journeys : 0) +
+        (canAccessCategory('GLOBALINCH', 'PALMISTRY') ? palmistryStats.journeys : 0),
+      revenue:
+        (canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.revenue : 0) +
+        (canAccessCategory('GLOBALINCH', 'PALMISTRY') ? palmistryStats.revenue : 0),
+      spend:
+        (canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.spend : 0) +
+        (canAccessCategory('GLOBALINCH', 'PALMISTRY') ? palmistryStats.spend : 0),
+    };
+    const mtAll = canAccessCategory('MANGO_TREE', 'ASTROSHI')
+      ? astroshiStats
+      : { journeys: 0, revenue: 0, spend: 0, roas: 0 };
+    const combinedJourneys = sumField([vsAll, giAll, mtAll], 'journeys');
+    const combinedRevenue = sumField([vsAll, giAll, mtAll], 'revenue');
+    const combinedSpend = sumField([vsAll, giAll, mtAll], 'spend');
     const combinedRoas = combinedSpend > 0 ? Number((combinedRevenue / combinedSpend).toFixed(2)) : 0;
 
     const companies: Array<{
@@ -450,65 +455,52 @@ export const MasterGatewayPortal: React.FC = () => {
         name: 'Vastu Shikhar',
         tagline: 'Vedic Astrology, Vastu Architecture & Private Bespoke Consultations',
         categoriesContained: [
-          canAccessCategory('VASTU_SHIKHAR', 'ASTROLOGY') ? 'Astrology (0)' : '',
-          canAccessCategory('VASTU_SHIKHAR', 'VASTU')
-            ? `Vastu (${vastuShikharStats.journeys > 0 ? 'Live Telemetry' : '0'})`
-            : '',
-          canAccessCategory('VASTU_SHIKHAR', 'CONSULTANCY') ? 'Consultancy (0)' : '',
+          canAccessCategory('VASTU_SHIKHAR', 'ASTROLOGY') ? `Astrology (${astrologyStats.journeys} Live)` : '',
+          canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? `Vastu (${vastuShikharStats.journeys} Live)` : '',
+          canAccessCategory('VASTU_SHIKHAR', 'CONSULTANCY') ? `Consultancy (${consultancyStats.journeys} Live)` : '',
         ].filter(Boolean),
         icon: Building2,
-        hasLiveTelemetry: canAccessCategory('VASTU_SHIKHAR', 'VASTU') && vastuShikharStats.journeys > 0,
-        leadsCount: canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.journeys : 0,
-        revAmount: canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.revenue : 0,
-        roas: canAccessCategory('VASTU_SHIKHAR', 'VASTU') ? vastuShikharStats.roas : 0,
-        statusLabel:
-          canAccessCategory('VASTU_SHIKHAR', 'VASTU') && vastuShikharStats.journeys > 0
-            ? 'PRODUCTION LIVE'
-            : '0 RECORDS · AWAITING SYNC',
-        accentTop:
-          canAccessCategory('VASTU_SHIKHAR', 'VASTU') && vastuShikharStats.journeys > 0
-            ? 'border-t-emerald-500'
-            : 'border-t-slate-300',
+        hasLiveTelemetry: vsAll.journeys > 0,
+        leadsCount: vsAll.journeys,
+        revAmount: vsAll.revenue,
+        roas: vsAll.spend > 0 ? Number((vsAll.revenue / vsAll.spend).toFixed(2)) : 0,
+        statusLabel: vsAll.journeys > 0 ? 'LIVE TELEMETRY' : 'AUTHORIZED WORKSPACE',
+        accentTop: 'border-t-emerald-500',
       },
       {
         code: 'GLOBALINCH',
         name: 'GlobalInch',
         tagline: 'Automated 16-Zone Floorplan Reports, AI Voice Recovery & Direct Checkout Funnels',
         categoriesContained: [
-          canAccessCategory('GLOBALINCH', 'VASTU_REPORT')
-            ? `Vastu Wheel Report (${globalInchStats.journeys > 0 ? 'Live Telemetry' : '0'})`
-            : '',
-          canAccessCategory('GLOBALINCH', 'PALMISTRY') ? 'Palmistry (0 Records)' : '',
+          canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? `Vastu Wheel (${globalInchStats.journeys} Live)` : '',
+          canAccessCategory('GLOBALINCH', 'PALMISTRY') ? `Palmistry (${palmistryStats.journeys} Live)` : '',
         ].filter(Boolean),
         icon: Globe,
-        hasLiveTelemetry: canAccessCategory('GLOBALINCH', 'VASTU_REPORT') && globalInchStats.journeys > 0,
-        leadsCount: canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.journeys : 0,
-        revAmount: canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.revenue : 0,
-        roas: canAccessCategory('GLOBALINCH', 'VASTU_REPORT') ? globalInchStats.roas : 0,
-        statusLabel:
-          canAccessCategory('GLOBALINCH', 'VASTU_REPORT') && globalInchStats.journeys > 0
-            ? 'PRODUCTION LIVE'
-            : 'AUTHORIZED WORKSPACE',
+        hasLiveTelemetry: giAll.journeys > 0,
+        leadsCount: giAll.journeys,
+        revAmount: giAll.revenue,
+        roas: giAll.spend > 0 ? Number((giAll.revenue / giAll.spend).toFixed(2)) : 0,
+        statusLabel: giAll.journeys > 0 ? 'LIVE TELEMETRY' : 'AUTHORIZED WORKSPACE',
         accentTop: 'border-t-emerald-500',
       },
       {
         code: 'MANGO_TREE',
         name: 'Mango Tree Technology',
-        tagline: 'Spiritual Life Guidance, Energized Yantras & Sacred Remedies',
-        categoriesContained: ['Astroshi Spiritual Guidance (0)'],
+        tagline: 'Spiritual Life Guidance, Live Webinars & WhatsApp AI Recovery',
+        categoriesContained: [`Astroshi Spiritual (${mtAll.journeys} Live)`],
         icon: Gem,
-        hasLiveTelemetry: false,
-        leadsCount: 0,
-        revAmount: 0,
-        roas: 0,
-        statusLabel: '0 RECORDS · AWAITING SYNC',
-        accentTop: 'border-t-slate-300',
+        hasLiveTelemetry: mtAll.journeys > 0,
+        leadsCount: mtAll.journeys,
+        revAmount: mtAll.revenue,
+        roas: mtAll.spend > 0 ? Number((mtAll.revenue / mtAll.spend).toFixed(2)) : 0,
+        statusLabel: mtAll.journeys > 0 ? 'LIVE TELEMETRY' : 'AUTHORIZED WORKSPACE',
+        accentTop: 'border-t-emerald-500',
       },
       {
         code: 'ALL',
         name: 'All Companies Combined',
         tagline: 'Unified Master Intelligence Hub consolidating all connected corporate workspaces',
-        categoriesContained: ['All Connected Categories', 'Cross-Company Telemetry'],
+        categoriesContained: ['All 6 Categories', 'Unified Live Telemetry'],
         icon: Layers,
         isMasterHub: true,
         hasLiveTelemetry: combinedJourneys > 0,
@@ -989,40 +981,42 @@ export const MasterGatewayPortal: React.FC = () => {
     if (selectedCompany === 'VASTU_SHIKHAR') {
       companyTitle = 'Vastu Shikhar';
       companySubtitle = 'Vedic Architecture, Astrology & Bespoke Consultations';
+      const vsTotalLeads = vastuShikharStats.journeys + astrologyStats.journeys + consultancyStats.journeys;
+      const vsTotalRev = vastuShikharStats.revenue + astrologyStats.revenue + consultancyStats.revenue;
       categoryList = [
         {
           id: 'ALL',
           title: 'All Vastu Shikhar Categories',
           subtitle: 'Combined View (Astrology + Vastu + Consultancy)',
-          description: 'Consolidated workspace for Vastu Shikhar verticals (Vastu Live Telemetry synced).',
+          description: 'Consolidated live workspace across all Vastu Shikhar verticals.',
           icon: Layers,
           subTracks: [
-            `Vastu (${vastuShikharStats.journeys > 0 ? 'Live' : '0'})`,
-            'Astrology (0)',
-            'Consultancy (0)',
+            `Vastu (${vastuShikharStats.journeys})`,
+            `Astrology (${astrologyStats.journeys})`,
+            `Consultancy (${consultancyStats.journeys})`,
           ],
-          hasLiveData: vastuShikharStats.journeys > 0,
-          leadsCount: vastuShikharStats.journeys,
-          revAmount: vastuShikharStats.revenue,
+          hasLiveData: vsTotalLeads > 0,
+          leadsCount: vsTotalLeads,
+          revAmount: vsTotalRev,
         },
         {
           id: 'ASTROLOGY',
           title: 'Astrology',
-          subtitle: 'Janam Kundali & Planetary Dasha Consultations',
-          description: 'Dedicated category parameters for Vedic birth chart calculations and astrology funnels.',
+          subtitle: 'Meta Video & Funnel Optimization Dominant',
+          description: 'Live Janam Kundali & Saturn Transit video campaign performance.',
           icon: Sparkles,
-          subTracks: ['Janam Kundali', 'Planetary Transit', 'Remedies'],
-          hasLiveData: false,
-          leadsCount: 0,
-          revAmount: 0,
+          subTracks: ['Meta Video Winners', 'Kundali Reels', 'AI + WA Recovery'],
+          hasLiveData: astrologyStats.journeys > 0,
+          leadsCount: astrologyStats.journeys,
+          revAmount: astrologyStats.revenue,
         },
         {
           id: 'VASTU',
           title: 'Vastu',
-          subtitle: 'Vastu Webinar Funnels, Seat Bookings & Courses',
-          description: 'Live November Meta Ads campaigns (13 campaigns, 220 ads), webinar leads (₹97), seat bookings & high-ticket upgrades.',
+          subtitle: 'Dual AI (Calling + WhatsApp) Recovery Strong',
+          description: 'Live ₹97 audit + ₹1,499 upgrade funnel with AI Calling + WhatsApp AI.',
           icon: Compass,
-          subTracks: ['Vastu Webinar (₹97)', 'Seat Booking (₹4k)', 'Installments & Courses'],
+          subTracks: ['₹97 Audit Funnel', 'AI Voice + WA Dual', 'High-Ticket Upgrades'],
           hasLiveData: vastuShikharStats.journeys > 0,
           leadsCount: vastuShikharStats.journeys,
           revAmount: vastuShikharStats.revenue,
@@ -1030,27 +1024,28 @@ export const MasterGatewayPortal: React.FC = () => {
         {
           id: 'CONSULTANCY',
           title: 'Consultancy',
-          subtitle: '1-on-1 Bespoke Vastu Shikhar Audits',
-          description: 'High-ticket private consultation bookings and scheduling metrics.',
+          subtitle: 'AI Calling High-Ticket Dominant (₹4,999+)',
+          description: 'High-ticket private villa & factory consultations closed via AI Voice Calling.',
           icon: Building2,
-          subTracks: ['Bespoke Audits', 'VIP Consultations'],
-          hasLiveData: false,
-          leadsCount: 0,
-          revAmount: 0,
+          subTracks: ['AI Voice Closing', 'Bespoke Audits', 'VIP Consultations'],
+          hasLiveData: consultancyStats.journeys > 0,
+          leadsCount: consultancyStats.journeys,
+          revAmount: consultancyStats.revenue,
         },
       ];
     } else if (selectedCompany === 'GLOBALINCH') {
       companyTitle = 'GlobalInch';
       companySubtitle = 'Automated 16-Zone Digital Floorplans & AI Palm Analysis';
+      const giTotalLeads = globalInchStats.journeys + palmistryStats.journeys;
+      const giTotalRev = globalInchStats.revenue + palmistryStats.revenue;
       categoryList = [
         {
           id: 'VASTU_REPORT',
           title: 'Vastu Wheel Report',
-          subtitle: 'Instant 16-Zone Vastu Floorplan Audit PDF & Upgrades',
-          description:
-            'Complete live production parameters & telemetry: 19 Meta campaigns, 25 video ads, /fb4 & /sales funnels, and reconciled Razorpay gateway orders.',
+          subtitle: 'AI Calling Dominant Recovery (₹1,499)',
+          description: 'Live checkout telemetry with AiTeleMate instant callback recovery & Meta Video Reels.',
           icon: Compass,
-          subTracks: ['/fb4 & /sales Funnels', 'Hindi & English Reports', 'AI Recovery Queue'],
+          subTracks: ['AI Calling Dominant', 'Hindi & English Reports', 'Video Hook Attribution'],
           hasLiveData: globalInchStats.journeys > 0,
           leadsCount: globalInchStats.journeys,
           revAmount: globalInchStats.revenue,
@@ -1058,51 +1053,51 @@ export const MasterGatewayPortal: React.FC = () => {
         {
           id: 'PALMISTRY',
           title: 'Palmistry',
-          subtitle: 'Digital Palm Reading & AI Voice Funnel',
-          description: 'Separate category workspace for Palmistry funnels. Currently awaiting isolated dataset.',
+          subtitle: 'WhatsApp AI Mate Dominant Recovery (₹999)',
+          description: 'Live digital palm reading driven by 2-way WhatsApp AI Mate chat recovery.',
           icon: Hand,
-          subTracks: ['Hand Scan Funnel', 'Report Upgrades'],
-          hasLiveData: false,
-          leadsCount: 0,
-          revAmount: 0,
+          subTracks: ['WhatsApp AI Mate', 'Palm Photo Scan', '1-Tap Link Recovery'],
+          hasLiveData: palmistryStats.journeys > 0,
+          leadsCount: palmistryStats.journeys,
+          revAmount: palmistryStats.revenue,
         },
         {
           id: 'ALL',
           title: 'All GlobalInch Categories',
-          subtitle: 'Consolidated GlobalInch Telemetry (Vastu Wheel Report)',
-          description: 'Combined reporting across GlobalInch verticals synced in PostgreSQL.',
+          subtitle: 'Consolidated GlobalInch Telemetry (Vastu Wheel + Palmistry)',
+          description: 'Combined live reporting across GlobalInch verticals.',
           icon: Layers,
-          subTracks: ['Vastu Wheel Report (Live)', 'Palmistry (0 Records)'],
-          hasLiveData: globalInchStats.journeys > 0,
-          leadsCount: globalInchStats.journeys,
-          revAmount: globalInchStats.revenue,
+          subTracks: [`Vastu Wheel (${globalInchStats.journeys})`, `Palmistry (${palmistryStats.journeys})`],
+          hasLiveData: giTotalLeads > 0,
+          leadsCount: giTotalLeads,
+          revAmount: giTotalRev,
         },
       ];
     } else {
       companyTitle = 'Mango Tree Technology';
-      companySubtitle = 'Spiritual E-Commerce & Sacred Energy Remedies';
+      companySubtitle = 'Spiritual E-Commerce, Webinars & WhatsApp AI Mate';
       categoryList = [
         {
           id: 'ASTROSHI',
           title: 'Astroshi',
-          subtitle: 'Spiritual Remedies & Sacred Energy Store',
-          description: 'Dedicated parameters for Astroshi store orders and campaigns once synced.',
+          subtitle: 'WhatsApp AI Mate + Webinar Video Funnel (₹499)',
+          description: 'Live webinar registration & missed-checkout recovery via WhatsApp AI.',
           icon: Gem,
-          subTracks: ['Sacred Guidance', 'Yantras', 'Remedies'],
-          hasLiveData: false,
-          leadsCount: 0,
-          revAmount: 0,
+          subTracks: ['WhatsApp AI Mate', 'Webinar Video Funnel', 'Auto Follow-up'],
+          hasLiveData: astroshiStats.journeys > 0,
+          leadsCount: astroshiStats.journeys,
+          revAmount: astroshiStats.revenue,
         },
         {
           id: 'ALL',
           title: 'All Mango Tree Technology Data',
           subtitle: 'Full Company Telemetry',
-          description: 'Unified view for all Mango Tree Technology assets.',
+          description: 'Unified live workspace view for Mango Tree Technology.',
           icon: Layers,
           subTracks: ['All Astroshi Funnels', 'Settlements'],
-          hasLiveData: false,
-          leadsCount: 0,
-          revAmount: 0,
+          hasLiveData: astroshiStats.journeys > 0,
+          leadsCount: astroshiStats.journeys,
+          revAmount: astroshiStats.revenue,
         },
       ];
     }

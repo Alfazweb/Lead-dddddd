@@ -90,9 +90,9 @@ function WaPerformanceMultiChart({
     data.length > 0
       ? data
       : [
-          { date: 'd1', dayLabel: 'Day 1', reached: 0, replied: 0, links: 0, converted: 0 },
-          { date: 'd2', dayLabel: 'Today', reached: 0, replied: 0, links: 0, converted: 0 },
-        ];
+        { date: 'd1', dayLabel: 'Day 1', reached: 0, replied: 0, links: 0, converted: 0 },
+        { date: 'd2', dayLabel: 'Today', reached: 0, replied: 0, links: 0, converted: 0 },
+      ];
 
   const rawPeak = points.reduce(
     (m, p) => Math.max(m, visible.reached ? p.reached : 0, visible.replied ? p.replied : 0, visible.links ? p.links : 0),
@@ -177,9 +177,8 @@ function WaPerformanceMultiChart({
             key={p.key}
             type="button"
             onClick={() => toggle(p.key)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all ${
-              visible[p.key] ? p.activeBg : 'bg-slate-50 border-slate-200 text-slate-400 line-through'
-            }`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all ${visible[p.key] ? p.activeBg : 'bg-slate-50 border-slate-200 text-slate-400 line-through'
+              }`}
           >
             <span className={`w-2 h-2 rounded-full ${p.dot}`} />
             {p.label}
@@ -308,6 +307,25 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
   });
   const [savingAcc, setSavingAcc] = useState(false);
 
+  // Dedicated Customer WhatsApp QR & Outreach Safety Wall
+  const [qrLiveState, setQrLiveState] = useState<any>({ status: 'DISCONNECTED', isConnected: false, qrDataUrl: null, linkedPhone: null });
+  const [qrBusy, setQrBusy] = useState(false);
+  const [wallConfig, setWallConfig] = useState<any>({
+    wallEnabled: true,
+    strictAllowlistOnly: false,
+    autoCallNewRows: true,
+    autoWaAfterCall: true,
+    callDelayMinutes: 4.5,
+    waDelayMinutes: 10,
+    cutoffCreatedAt: '',
+    allowedPhones: [],
+  });
+  const [allowedPhonesText, setAllowedPhonesText] = useState('');
+  const [wallExecutions, setWallExecutions] = useState<any[]>([]);
+  const [savingWall, setSavingWall] = useState(false);
+  const [testRowForm, setTestRowForm] = useState({ customerName: '', phone: '', amountInr: '1499' });
+  const [testingRow, setTestingRow] = useState(false);
+
   // Bots / KB / Rules sub-tab inside `agents`
   const [botSubTab, setBotSubTab] = useState<'personas' | 'knowledge' | 'rules'>('personas');
 
@@ -378,21 +396,24 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
   useEffect(() => {
     setActiveTab(initialTab);
     setCreatingCamp(false);
-    if (initialTab === 'crm') {
-      setActivePhone(null);
+    if (initialTab === 'crm' && typeof window !== 'undefined') {
+      const targetPhone = new URLSearchParams(window.location.search).get('phone');
+      if (!targetPhone) setActivePhone(null);
     }
   }, [initialTab]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ovRes, agRes, accRes, campRes, kbRes, ruleRes] = await Promise.all([
+      const [ovRes, agRes, accRes, campRes, kbRes, ruleRes, qrRes, wallRes] = await Promise.all([
         themeLabApi.getAiWaOverview({ startDate: resolvedDates.startDate, endDate: resolvedDates.endDate }).catch(() => ({ data: null })),
         themeLabApi.getAiWaAgents().catch(() => ({ data: [] })),
         themeLabApi.getAiWaAccounts().catch(() => ({ data: { qrLive: {}, accounts: [] } })),
         themeLabApi.getAiWaCampaigns().catch(() => ({ data: { campaigns: [], whatsappQr: {} } })),
         themeLabApi.getAiWaKnowledge().catch(() => ({ data: [] })),
         themeLabApi.getAiWaRules().catch(() => ({ data: [] })),
+        themeLabApi.getAiWaQrStatus().catch(() => ({ data: null })),
+        themeLabApi.getOutreachWall().catch(() => ({ data: null })),
       ]);
       setOverview(ovRes?.data || null);
       const agList = Array.isArray(agRes?.data) ? agRes.data : [];
@@ -403,7 +424,15 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
         if (agList[0].checkoutLink) setCampLink(agList[0].checkoutLink);
       }
       const accs = Array.isArray(accRes?.data?.accounts) ? accRes.data.accounts : [];
-      setAccountsData({ qrLive: accRes?.data?.qrLive || {}, accounts: accs });
+      const liveQr = qrRes?.data || accRes?.data?.qrLive || {};
+      setQrLiveState(liveQr);
+      setAccountsData({ qrLive: liveQr, accounts: accs });
+      if (wallRes?.data?.config) {
+        const wc = wallRes.data.config;
+        setWallConfig(wc);
+        setAllowedPhonesText((wc.allowedPhones || []).join(', '));
+        setWallExecutions(Array.isArray(wallRes.data.executions) ? wallRes.data.executions : []);
+      }
       if (accs.length > 0) {
         const def = accs.find((a: any) => a.isDefault) || accs[0];
         setCampAccountId((prev) => prev || def.id);
@@ -411,19 +440,19 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
           prev.id
             ? prev
             : {
-                id: def.id,
-                label: def.label,
-                channelType: def.channelType || 'QR',
-                phoneNumber: def.phoneNumber || '',
-                wabaPhoneNumberId: def.wabaPhoneNumberId || '',
-                wabaBusinessAccountId: def.wabaBusinessAccountId || '',
-                wabaAccessToken: '',
-                liveAutoReplyEnabled: Boolean(def.liveAutoReplyEnabled),
-                campaignAiReplyEnabled: def.campaignAiReplyEnabled !== false,
-                thankYouEnabled: def.thankYouEnabled !== false,
-                dailyLimit: Number(def.dailyLimit || 500),
-                isDefault: true,
-              }
+              id: def.id,
+              label: def.label,
+              channelType: def.channelType || 'QR',
+              phoneNumber: def.phoneNumber || '',
+              wabaPhoneNumberId: def.wabaPhoneNumberId || '',
+              wabaBusinessAccountId: def.wabaBusinessAccountId || '',
+              wabaAccessToken: '',
+              liveAutoReplyEnabled: Boolean(def.liveAutoReplyEnabled),
+              campaignAiReplyEnabled: def.campaignAiReplyEnabled !== false,
+              thankYouEnabled: def.thankYouEnabled !== false,
+              dailyLimit: Number(def.dailyLimit || 500),
+              isDefault: true,
+            }
         );
       }
       setCampaignsData({
@@ -441,24 +470,150 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
     void loadAll();
   }, [selectedCompany, selectedVertical, loadAll]);
 
+  // Poll Customer QR status while scanning
+  useEffect(() => {
+    if (activeTab !== 'accounts') return;
+    if (qrLiveState?.status !== 'CONNECTING' && qrLiveState?.status !== 'QR_READY') return;
+    const t = setInterval(() => {
+      themeLabApi
+        .getAiWaQrStatus()
+        .then((res) => {
+          if (res?.data) {
+            setQrLiveState(res.data);
+            setAccountsData((prev) => ({ ...prev, qrLive: res.data }));
+          }
+        })
+        .catch(() => null);
+    }, 2500);
+    return () => clearInterval(t);
+  }, [activeTab, qrLiveState?.status]);
+
+  const handleGenerateQr = async () => {
+    setQrBusy(true);
+    try {
+      const res = await themeLabApi.connectAiWaQr();
+      if (res?.data) {
+        setQrLiveState(res.data);
+        setAccountsData((prev) => ({ ...prev, qrLive: res.data }));
+      }
+      setBanner({ type: 'ok', text: 'Customer WhatsApp QR generated. Scan with WhatsApp Linked Devices.' });
+    } catch (e: any) {
+      setBanner({ type: 'err', text: e?.message || 'Failed to generate WhatsApp QR' });
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
+  const handleDisconnectQr = async () => {
+    setQrBusy(true);
+    try {
+      const res = await themeLabApi.disconnectAiWaQr();
+      if (res?.data) {
+        setQrLiveState(res.data);
+        setAccountsData((prev) => ({ ...prev, qrLive: res.data }));
+      }
+      setBanner({ type: 'ok', text: 'Customer WhatsApp QR disconnected.' });
+    } catch (e: any) {
+      setBanner({ type: 'err', text: e?.message || 'Disconnect failed' });
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
+  const handleSaveWall = async (override?: Record<string, any>) => {
+    setSavingWall(true);
+    try {
+      const payload = {
+        wallEnabled: wallConfig.wallEnabled,
+        strictAllowlistOnly: wallConfig.strictAllowlistOnly,
+        autoCallNewRows: wallConfig.autoCallNewRows,
+        autoWaAfterCall: wallConfig.autoWaAfterCall,
+        callDelayMinutes: Number(wallConfig.callDelayMinutes ?? 4.5),
+        waDelayMinutes: Number(wallConfig.waDelayMinutes ?? 10),
+        allowedPhones: allowedPhonesText,
+        ...(override || {}),
+      };
+      const res = await themeLabApi.saveOutreachWall(payload);
+      if (res?.data) {
+        setWallConfig(res.data);
+        setAllowedPhonesText((res.data.allowedPhones || []).join(', '));
+      }
+      const fresh = await themeLabApi.getOutreachWall().catch(() => null);
+      if (fresh?.data?.executions) setWallExecutions(fresh.data.executions);
+      setBanner({ type: 'ok', text: 'Outreach Safety Wall & Allowed Numbers saved.' });
+    } catch (e: any) {
+      setBanner({ type: 'err', text: e?.message || 'Failed to save Outreach Wall' });
+    } finally {
+      setSavingWall(false);
+    }
+  };
+
+  const handleTriggerLiveRowTest = async () => {
+    const cleanDigits = testRowForm.phone.replace(/\D/g, '');
+    if (cleanDigits.length < 10) {
+      setBanner({ type: 'err', text: 'Enter a valid 10-digit live/test phone number.' });
+      return;
+    }
+    setTestingRow(true);
+    try {
+      const res = await themeLabApi.triggerLiveRowTest({
+        phone: cleanDigits,
+        customerName: testRowForm.customerName.trim() || 'Live Test Lead',
+        amountInr: Number(testRowForm.amountInr || 1499),
+      });
+      const fresh = await themeLabApi.getOutreachWall().catch(() => null);
+      if (fresh?.data?.executions) setWallExecutions(fresh.data.executions);
+      setBanner({
+        type: res?.ok ? 'ok' : 'err',
+        text: res?.ok
+          ? `Live row triggered for ${cleanDigits}. Call/WhatsApp pipeline executed cleanly (1-shot).`
+          : res?.reason || res?.error || 'Blocked by Outreach Wall',
+      });
+    } catch (e: any) {
+      setBanner({ type: 'err', text: e?.message || 'Live row trigger failed' });
+    } finally {
+      setTestingRow(false);
+    }
+  };
+
   const loadConversations = useCallback(async () => {
     const res = await themeLabApi.getAiWaConversations(convoSearch).catch(() => ({ data: [] }));
     const rows = Array.isArray(res?.data) ? res.data : [];
     setConvos(rows);
+    if (typeof window !== 'undefined') {
+      const targetQ = new URLSearchParams(window.location.search).get('phone');
+      const d10 = String(targetQ || '').replace(/\D/g, '').slice(-10);
+      if (d10.length >= 10) {
+        const match = rows.find((c: any) => String(c.phone_number || '').replace(/\D/g, '').slice(-10) === d10);
+        if (match) {
+          setActivePhone(match.phone_number);
+        }
+      }
+    }
   }, [convoSearch]);
 
   useEffect(() => {
     if (activeTab === 'crm' || activeTab === 'overview') {
       void loadConversations();
     }
+    if (activeTab !== 'crm') return;
+    const t = setInterval(() => {
+      void loadConversations();
+    }, 3500);
+    return () => clearInterval(t);
   }, [activeTab, loadConversations]);
 
   useEffect(() => {
     if (!activePhone || activeTab !== 'crm') return;
-    themeLabApi
-      .getAiWaMessages(activePhone)
-      .then((res) => setThreadMessages(Array.isArray(res?.data) ? res.data : []))
-      .catch(() => setThreadMessages([]));
+    const fetchMsgs = () => {
+      themeLabApi
+        .getAiWaMessages(activePhone)
+        .then((res) => setThreadMessages(Array.isArray(res?.data) ? res.data : []))
+        .catch(() => setThreadMessages([]));
+    };
+    fetchMsgs();
+    const t = setInterval(fetchMsgs, 3000);
+    return () => clearInterval(t);
   }, [activePhone, activeTab]);
 
   const runPreview = useCallback(async () => {
@@ -870,10 +1025,6 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
     (c) => campStatusFilter === 'ALL' || String(c.status).toUpperCase() === campStatusFilter
   );
   const filteredConvos = convos.filter((c) => {
-    if (resolvedDates.startDate && resolvedDates.endDate && c.last_at) {
-      const istDay = new Date(c.last_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-      if (istDay < resolvedDates.startDate || istDay > resolvedDates.endDate) return false;
-    }
     if (convoFilter === 'ALL') return true;
     if (convoFilter === 'AI_ACTIVE') return c.handoff_mode === 'AI_ACTIVE';
     if (convoFilter === 'LINK_SENT') return c.stage === 'LINK_SENT' || c.link_shared;
@@ -886,9 +1037,8 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
     <div className="space-y-5 min-w-0 w-full">
       {banner && (
         <div
-          className={`flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium border ${
-            banner.type === 'ok' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
+          className={`flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium border ${banner.type === 'ok' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
         >
           <span>{banner.text}</span>
           <button type="button" onClick={() => setBanner(null)}>
@@ -1244,13 +1394,12 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700">Link Sent</span>
                         )}
                         <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            c.stage === 'CONVERTED'
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${c.stage === 'CONVERTED'
                               ? 'bg-emerald-50 text-emerald-700'
                               : c.handoff_mode === 'HUMAN_HANDOFF'
                                 ? 'bg-amber-50 text-amber-800'
                                 : 'bg-purple-50 text-[#6d28d9]'
-                          }`}
+                            }`}
                         >
                           {c.stage === 'CONVERTED' ? 'PAID & THANKED' : c.handoff_mode === 'HUMAN_HANDOFF' ? 'HUMAN HANDOFF' : 'AI ACTIVE'}
                         </span>
@@ -1271,9 +1420,8 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
             <button
               type="button"
               onClick={() => setAccForm((f) => ({ ...f, channelType: 'QR' }))}
-              className={`p-5 rounded-2xl border-2 text-left transition ${
-                accForm.channelType === 'QR' ? 'border-emerald-500 bg-emerald-50/40' : 'border-[#eef0f6] bg-white hover:border-slate-300'
-              }`}
+              className={`p-5 rounded-2xl border-2 text-left transition ${accForm.channelType === 'QR' ? 'border-emerald-500 bg-emerald-50/40' : 'border-[#eef0f6] bg-white hover:border-slate-300'
+                }`}
             >
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-2 font-bold text-sm text-[#0f172a]">
@@ -1282,16 +1430,15 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Free · Active</span>
               </div>
               <p className="text-xs text-[#64748b] mt-2">
-                Uses your linked Baileys QR session ({accountsData.qrLive?.linkedPhone || 'Connect in WhatsApp QR & Groq'}). Zero per-message Meta fees.
+                Dedicated Customer WhatsApp ({qrLiveState?.linkedPhone || accountsData.qrLive?.linkedPhone || 'Scan QR below'}). Zero per-message Meta fees.
               </p>
             </button>
 
             <button
               type="button"
               onClick={() => setAccForm((f) => ({ ...f, channelType: 'META_WABA' }))}
-              className={`p-5 rounded-2xl border-2 text-left transition ${
-                accForm.channelType === 'META_WABA' ? 'border-[#6d28d9] bg-purple-50/40' : 'border-[#eef0f6] bg-white hover:border-slate-300'
-              }`}
+              className={`p-5 rounded-2xl border-2 text-left transition ${accForm.channelType === 'META_WABA' ? 'border-[#6d28d9] bg-purple-50/40' : 'border-[#eef0f6] bg-white hover:border-slate-300'
+                }`}
             >
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-2 font-bold text-sm text-[#0f172a]">
@@ -1330,6 +1477,72 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                   />
                 </div>
               </div>
+
+              {accForm.channelType === 'QR' && (
+                <div className="p-4 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+                        <QrCode className="w-4 h-4 text-emerald-600" />
+                        Customer WhatsApp QR (AI WhatsApp Mate Dedicated Session)
+                      </div>
+                      <p className="text-[11px] text-emerald-800/80 mt-0.5">
+                        Customer-only WhatsApp number (isolated from internal business database) — solves checkout/payment failures &amp; shares payment links.
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold ${qrLiveState?.isConnected || qrLiveState?.status === 'CONNECTED'
+                          ? 'bg-emerald-600 text-white'
+                          : qrLiveState?.status === 'QR_READY' || qrLiveState?.status === 'CONNECTING'
+                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                    >
+                      {qrLiveState?.isConnected || qrLiveState?.status === 'CONNECTED'
+                        ? `CONNECTED · ${qrLiveState?.linkedPhone || 'Active'}`
+                        : qrLiveState?.status || 'DISCONNECTED'}
+                    </span>
+                  </div>
+
+                  {qrLiveState?.qrDataUrl && !(qrLiveState?.isConnected || qrLiveState?.status === 'CONNECTED') && (
+                    <div className="flex flex-col sm:flex-row items-center gap-4 p-3 rounded-xl bg-white border border-emerald-200">
+                      <img
+                        src={qrLiveState.qrDataUrl}
+                        alt="AI WhatsApp Mate QR Code"
+                        className="w-44 h-44 rounded-lg border border-slate-200 bg-white p-1"
+                      />
+                      <div className="space-y-1.5 text-[11.5px] text-[#334155]">
+                        <div className="font-bold text-[#0f172a]">Scan with WhatsApp</div>
+                        <div>1. Open WhatsApp on the customer support phone.</div>
+                        <div>2. Tap Menu (⋮) → <strong>Linked Devices</strong> → <strong>Link a Device</strong>.</div>
+                        <div>3. Point camera at this QR code (auto-updates once linked).</div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={qrBusy}
+                      onClick={handleGenerateQr}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                      {qrBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <QrCode className="w-3.5 h-3.5" />}
+                      {qrLiveState?.isConnected ? 'Linked · Refresh Status' : qrLiveState?.qrDataUrl ? 'Refresh QR Code' : 'Generate QR Code'}
+                    </button>
+                    {(qrLiveState?.isConnected || qrLiveState?.qrDataUrl) && (
+                      <button
+                        type="button"
+                        disabled={qrBusy}
+                        onClick={handleDisconnectQr}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 text-xs font-semibold"
+                      >
+                        Disconnect
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {accForm.channelType === 'META_WABA' && (
                 <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-100 space-y-3 text-xs">
@@ -1430,6 +1643,232 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
               </div>
             </div>
           </div>
+
+          {/* OUTREACH SAFETY FIREWALL / BORDER (Protects all existing showcase data) */}
+          <div className="bg-white rounded-2xl p-6 border border-[#eef0f6] shadow-theme-card space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className={`p-2.5 rounded-xl ${wallConfig.wallEnabled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-[#0f172a]">
+                      Outreach Safety Wall (Historical Data Protection)
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${wallConfig.wallEnabled
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-100 text-amber-800 border border-amber-200'
+                        }`}
+                    >
+                      {wallConfig.wallEnabled ? 'WALL ACTIVE · EXISTING DATA BLOCKED' : 'WALL OFF'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#64748b] mt-0.5">
+                    Hard-blocks AI Voice Calling &amp; AI WhatsApp Mate from touching any existing showcase data. Only newly generated live rows (or numbers explicitly listed below) can be called/messaged once, then the pipeline stops cleanly.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingWall}
+                onClick={() => handleSaveWall({ lockCurrentDataNow: true, wallEnabled: true })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Lock Current Data Now
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div>
+                  <label className="font-bold text-[#0f172a]">
+                    Allowed Live / Test Phone Numbers (Comma or new-line separated)
+                  </label>
+                  <p className="text-[11px] text-[#64748b] mb-1.5">
+                    Enter the 10-digit numbers you want AI Calling &amp; AI WhatsApp Mate to work on. All other existing DB rows stay strictly blocked.
+                  </p>
+                  <textarea
+                    rows={3}
+                    value={allowedPhonesText}
+                    onChange={(e) => setAllowedPhonesText(e.target.value)}
+                    placeholder="e.g., 7217697876, 9810012345"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.wallEnabled}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, wallEnabled: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Block Existing Data</div>
+                      <div className="text-[10.5px] text-[#64748b]">Protects all rows before cutoff</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.strictAllowlistOnly}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, strictAllowlistOnly: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Whitelist Numbers Only</div>
+                      <div className="text-[10.5px] text-[#64748b]">Only listed numbers allowed</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoCallNewRows}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoCallNewRows: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto Call New Row</div>
+                      <div className="text-[10.5px] text-[#64748b]">1-shot AI Voice call on arrival</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoWaAfterCall}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoWaAfterCall: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto WA After Call</div>
+                      <div className="text-[10.5px] text-[#64748b]">Send WA if unconverted post-call</div>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl border border-purple-200/70 bg-purple-50/40">
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI Calling Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.callDelayMinutes ?? 4.5}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, callDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI WhatsApp Follow-Up Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.waDelayMinutes ?? 10}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, waDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingWall}
+                    onClick={() => handleSaveWall()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6d28d9] hover:bg-[#5b21b6] text-white text-xs font-semibold"
+                  >
+                    {savingWall && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Save Wall &amp; Allowed Numbers
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-200/80 space-y-3">
+                  <div className="font-bold text-[#1e1b4b]">
+                    Trigger Live Row Pipeline (1-Shot Call → Unconverted → AI WhatsApp → Idle)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      value={testRowForm.customerName}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, customerName: e.target.value }))}
+                      placeholder="Customer Name"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                    <input
+                      value={testRowForm.phone}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, phone: e.target.value }))}
+                      placeholder="10-digit Phone"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                    />
+                    <input
+                      value={testRowForm.amountInr}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, amountInr: e.target.value }))}
+                      placeholder="Amount ₹"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={testingRow}
+                      onClick={handleTriggerLiveRowTest}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                      {testingRow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                      Run Live Row (Call + WA)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-[#0f172a] flex items-center justify-between">
+                    <span>Recent 1-Shot Live Executions</span>
+                    <span className="text-[10.5px] font-medium text-[#64748b]">{wallExecutions.length} logged</span>
+                  </div>
+                  {wallExecutions.length === 0 ? (
+                    <div className="p-4 text-center text-[11px] text-[#64748b]">
+                      Idle — waiting for a new live row or an allowed test number.
+                    </div>
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                      {wallExecutions.slice(0, 8).map((ex: any) => (
+                        <div key={ex.id} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                          <div>
+                            <div className="font-bold text-[#0f172a]">{ex.customerName || 'Lead'} · {ex.phoneKey}</div>
+                            {ex.lastError && <div className="text-[10px] text-rose-600 truncate max-w-[220px]">{ex.lastError}</div>}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-purple-50 text-[#6d28d9] font-semibold">
+                              Call: {ex.callStatus}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
+                              WA: {ex.waStatus}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1445,9 +1884,8 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                       key={st}
                       type="button"
                       onClick={() => setCampStatusFilter(st)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
-                        campStatusFilter === st ? 'bg-[#6d28d9] text-white' : 'bg-slate-100 text-slate-600'
-                      }`}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold ${campStatusFilter === st ? 'bg-[#6d28d9] text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
                     >
                       {st}
                     </button>
@@ -1463,9 +1901,8 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                   <button
                     type="button"
                     onClick={() => setCampViewMode('calendar')}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold ${
-                      campViewMode === 'calendar' ? 'bg-purple-50 text-[#6d28d9]' : 'text-slate-600'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold ${campViewMode === 'calendar' ? 'bg-purple-50 text-[#6d28d9]' : 'text-slate-600'
+                      }`}
                   >
                     <Calendar className="w-3.5 h-3.5" /> Calendar
                   </button>
@@ -1518,13 +1955,12 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              c.status === 'DISPATCHED'
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${c.status === 'DISPATCHED'
                                 ? 'bg-emerald-50 text-emerald-700'
                                 : c.status === 'FAILED'
                                   ? 'bg-rose-50 text-rose-700'
                                   : 'bg-amber-50 text-amber-700'
-                            }`}
+                              }`}
                           >
                             {c.status}
                           </span>
@@ -1643,9 +2079,8 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                             key={p.id}
                             type="button"
                             onClick={() => setLeadPreset(p.id as any)}
-                            className={`px-3 py-2 rounded-xl border text-xs font-bold ${
-                              leadPreset === p.id ? 'border-[#6d28d9] bg-purple-50 text-[#6d28d9]' : 'border-slate-200 text-slate-600'
-                            }`}
+                            className={`px-3 py-2 rounded-xl border text-xs font-bold ${leadPreset === p.id ? 'border-[#6d28d9] bg-purple-50 text-[#6d28d9]' : 'border-slate-200 text-slate-600'
+                              }`}
                           >
                             {p.label}
                           </button>
@@ -1834,9 +2269,8 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                     key={t.id}
                     type="button"
                     onClick={() => setBotSubTab(t.id as any)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold ${
-                      botSubTab === t.id ? 'bg-[#6d28d9] text-white' : 'bg-slate-100 text-slate-700'
-                    }`}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold ${botSubTab === t.id ? 'bg-[#6d28d9] text-white' : 'bg-slate-100 text-slate-700'
+                      }`}
                   >
                     <Icon className="w-3.5 h-3.5" /> {t.label}
                   </button>
@@ -2059,11 +2493,10 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                     key={f.id}
                     type="button"
                     onClick={() => setConvoFilter(f.id as any)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
-                      convoFilter === f.id
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${convoFilter === f.id
                         ? 'bg-[#e7fce3] text-[#008069] border border-[#00a884]/40'
                         : 'bg-[#f0f2f5] text-[#54656f] hover:bg-[#e9edef]'
-                    }`}
+                      }`}
                   >
                     {f.label}
                   </button>
@@ -2095,9 +2528,8 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                       key={c.phone_number}
                       type="button"
                       onClick={() => setActivePhone(c.phone_number)}
-                      className={`w-full text-left px-3.5 py-3 flex items-center gap-3 transition ${
-                        isSelected ? 'bg-[#f0f2f5]' : 'bg-white hover:bg-[#f5f6f6]'
-                      }`}
+                      className={`w-full text-left px-3.5 py-3 flex items-center gap-3 transition ${isSelected ? 'bg-[#f0f2f5]' : 'bg-white hover:bg-[#f5f6f6]'
+                        }`}
                     >
                       <div className="w-10 h-10 rounded-full bg-[#dfe5e7] text-[#54656f] font-bold text-xs flex items-center justify-center shrink-0">
                         {info.initials}
@@ -2116,13 +2548,12 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                             <span className="truncate">{c.last_message}</span>
                           </span>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
-                              c.stage === 'CONVERTED'
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${c.stage === 'CONVERTED'
                                 ? 'bg-[#e7fce3] text-[#008069]'
                                 : c.handoff_mode === 'HUMAN_HANDOFF'
                                   ? 'bg-amber-100 text-amber-800'
                                   : 'bg-[#f0f2f5] text-[#54656f]'
-                            }`}
+                              }`}
                           >
                             {c.stage === 'CONVERTED' ? 'PAID' : c.handoff_mode === 'HUMAN_HANDOFF' ? 'HUMAN' : 'AI'}
                           </span>
@@ -2187,11 +2618,10 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                             await themeLabApi.setAiWaThreadHandoff(activePhone, nextMode);
                             await loadConversations();
                           }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                            activeThreadObj?.handoff_mode === 'HUMAN_HANDOFF'
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${activeThreadObj?.handoff_mode === 'HUMAN_HANDOFF'
                               ? 'bg-[#00a884] text-white'
                               : 'bg-white border border-[#d1d7db] text-[#111b21] hover:bg-slate-50'
-                          }`}
+                            }`}
                         >
                           {activeThreadObj?.handoff_mode === 'HUMAN_HANDOFF' ? 'Resume AI Reply' : 'Take Over (Human)'}
                         </button>
@@ -2220,11 +2650,10 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
                         return (
                           <div key={m.id} className={`flex ${isInbound ? 'justify-start' : 'justify-end'}`}>
                             <div
-                              className={`max-w-[78%] px-3.5 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap shadow-sm ${
-                                isInbound
+                              className={`max-w-[78%] px-3.5 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap shadow-sm ${isInbound
                                   ? 'bg-white text-[#111b21] rounded-xl rounded-tl-none'
                                   : 'bg-[#d9fdd3] text-[#111b21] rounded-xl rounded-tr-none'
-                              }`}
+                                }`}
                             >
                               {!isInbound && (
                                 <div className="text-[10px] font-bold text-[#008069] mb-0.5">
@@ -2293,6 +2722,232 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
               <button type="button" disabled={savingAgent} onClick={handleSaveAgent} className="px-4 py-2 rounded-xl bg-[#6d28d9] text-white text-xs font-semibold">Save Bot</button>
             </div>
           </div>
+
+          {/* OUTREACH SAFETY FIREWALL / BORDER (Protects all existing showcase data) */}
+          <div className="bg-white rounded-2xl p-6 border border-[#eef0f6] shadow-theme-card space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className={`p-2.5 rounded-xl ${wallConfig.wallEnabled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-[#0f172a]">
+                      Outreach Safety Wall (Historical Data Protection)
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${wallConfig.wallEnabled
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-100 text-amber-800 border border-amber-200'
+                        }`}
+                    >
+                      {wallConfig.wallEnabled ? 'WALL ACTIVE · EXISTING DATA BLOCKED' : 'WALL OFF'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#64748b] mt-0.5">
+                    Hard-blocks AI Voice Calling &amp; AI WhatsApp Mate from touching any existing showcase data. Only newly generated live rows (or numbers explicitly listed below) can be called/messaged once, then the pipeline stops cleanly.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingWall}
+                onClick={() => handleSaveWall({ lockCurrentDataNow: true, wallEnabled: true })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Lock Current Data Now
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div>
+                  <label className="font-bold text-[#0f172a]">
+                    Allowed Live / Test Phone Numbers (Comma or new-line separated)
+                  </label>
+                  <p className="text-[11px] text-[#64748b] mb-1.5">
+                    Enter the 10-digit numbers you want AI Calling &amp; AI WhatsApp Mate to work on. All other existing DB rows stay strictly blocked.
+                  </p>
+                  <textarea
+                    rows={3}
+                    value={allowedPhonesText}
+                    onChange={(e) => setAllowedPhonesText(e.target.value)}
+                    placeholder="e.g., 7217697876, 9810012345"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.wallEnabled}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, wallEnabled: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Block Existing Data</div>
+                      <div className="text-[10.5px] text-[#64748b]">Protects all rows before cutoff</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.strictAllowlistOnly}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, strictAllowlistOnly: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Whitelist Numbers Only</div>
+                      <div className="text-[10.5px] text-[#64748b]">Only listed numbers allowed</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoCallNewRows}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoCallNewRows: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto Call New Row</div>
+                      <div className="text-[10.5px] text-[#64748b]">1-shot AI Voice call on arrival</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoWaAfterCall}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoWaAfterCall: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto WA After Call</div>
+                      <div className="text-[10.5px] text-[#64748b]">Send WA if unconverted post-call</div>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl border border-purple-200/70 bg-purple-50/40">
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI Calling Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.callDelayMinutes ?? 4.5}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, callDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI WhatsApp Follow-Up Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.waDelayMinutes ?? 10}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, waDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingWall}
+                    onClick={() => handleSaveWall()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6d28d9] hover:bg-[#5b21b6] text-white text-xs font-semibold"
+                  >
+                    {savingWall && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Save Wall &amp; Allowed Numbers
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-200/80 space-y-3">
+                  <div className="font-bold text-[#1e1b4b]">
+                    Trigger Live Row Pipeline (1-Shot Call → Unconverted → AI WhatsApp → Idle)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      value={testRowForm.customerName}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, customerName: e.target.value }))}
+                      placeholder="Customer Name"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                    <input
+                      value={testRowForm.phone}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, phone: e.target.value }))}
+                      placeholder="10-digit Phone"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                    />
+                    <input
+                      value={testRowForm.amountInr}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, amountInr: e.target.value }))}
+                      placeholder="Amount ₹"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={testingRow}
+                      onClick={handleTriggerLiveRowTest}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                      {testingRow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                      Run Live Row (Call + WA)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-[#0f172a] flex items-center justify-between">
+                    <span>Recent 1-Shot Live Executions</span>
+                    <span className="text-[10.5px] font-medium text-[#64748b]">{wallExecutions.length} logged</span>
+                  </div>
+                  {wallExecutions.length === 0 ? (
+                    <div className="p-4 text-center text-[11px] text-[#64748b]">
+                      Idle — waiting for a new live row or an allowed test number.
+                    </div>
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                      {wallExecutions.slice(0, 8).map((ex: any) => (
+                        <div key={ex.id} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                          <div>
+                            <div className="font-bold text-[#0f172a]">{ex.customerName || 'Lead'} · {ex.phoneKey}</div>
+                            {ex.lastError && <div className="text-[10px] text-rose-600 truncate max-w-[220px]">{ex.lastError}</div>}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-purple-50 text-[#6d28d9] font-semibold">
+                              Call: {ex.callStatus}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
+                              WA: {ex.waStatus}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2312,6 +2967,232 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowKbModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 font-semibold">Cancel</button>
               <button type="button" onClick={handleSaveKb} className="px-4 py-2 rounded-xl bg-[#6d28d9] text-white font-semibold">Save Knowledge</button>
+            </div>
+          </div>
+
+          {/* OUTREACH SAFETY FIREWALL / BORDER (Protects all existing showcase data) */}
+          <div className="bg-white rounded-2xl p-6 border border-[#eef0f6] shadow-theme-card space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className={`p-2.5 rounded-xl ${wallConfig.wallEnabled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-[#0f172a]">
+                      Outreach Safety Wall (Historical Data Protection)
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${wallConfig.wallEnabled
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-100 text-amber-800 border border-amber-200'
+                        }`}
+                    >
+                      {wallConfig.wallEnabled ? 'WALL ACTIVE · EXISTING DATA BLOCKED' : 'WALL OFF'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#64748b] mt-0.5">
+                    Hard-blocks AI Voice Calling &amp; AI WhatsApp Mate from touching any existing showcase data. Only newly generated live rows (or numbers explicitly listed below) can be called/messaged once, then the pipeline stops cleanly.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingWall}
+                onClick={() => handleSaveWall({ lockCurrentDataNow: true, wallEnabled: true })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Lock Current Data Now
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div>
+                  <label className="font-bold text-[#0f172a]">
+                    Allowed Live / Test Phone Numbers (Comma or new-line separated)
+                  </label>
+                  <p className="text-[11px] text-[#64748b] mb-1.5">
+                    Enter the 10-digit numbers you want AI Calling &amp; AI WhatsApp Mate to work on. All other existing DB rows stay strictly blocked.
+                  </p>
+                  <textarea
+                    rows={3}
+                    value={allowedPhonesText}
+                    onChange={(e) => setAllowedPhonesText(e.target.value)}
+                    placeholder="e.g., 7217697876, 9810012345"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.wallEnabled}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, wallEnabled: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Block Existing Data</div>
+                      <div className="text-[10.5px] text-[#64748b]">Protects all rows before cutoff</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.strictAllowlistOnly}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, strictAllowlistOnly: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Whitelist Numbers Only</div>
+                      <div className="text-[10.5px] text-[#64748b]">Only listed numbers allowed</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoCallNewRows}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoCallNewRows: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto Call New Row</div>
+                      <div className="text-[10.5px] text-[#64748b]">1-shot AI Voice call on arrival</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoWaAfterCall}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoWaAfterCall: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto WA After Call</div>
+                      <div className="text-[10.5px] text-[#64748b]">Send WA if unconverted post-call</div>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl border border-purple-200/70 bg-purple-50/40">
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI Calling Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.callDelayMinutes ?? 4.5}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, callDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI WhatsApp Follow-Up Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.waDelayMinutes ?? 10}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, waDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingWall}
+                    onClick={() => handleSaveWall()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6d28d9] hover:bg-[#5b21b6] text-white text-xs font-semibold"
+                  >
+                    {savingWall && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Save Wall &amp; Allowed Numbers
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-200/80 space-y-3">
+                  <div className="font-bold text-[#1e1b4b]">
+                    Trigger Live Row Pipeline (1-Shot Call → Unconverted → AI WhatsApp → Idle)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      value={testRowForm.customerName}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, customerName: e.target.value }))}
+                      placeholder="Customer Name"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                    <input
+                      value={testRowForm.phone}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, phone: e.target.value }))}
+                      placeholder="10-digit Phone"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                    />
+                    <input
+                      value={testRowForm.amountInr}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, amountInr: e.target.value }))}
+                      placeholder="Amount ₹"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={testingRow}
+                      onClick={handleTriggerLiveRowTest}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                      {testingRow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                      Run Live Row (Call + WA)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-[#0f172a] flex items-center justify-between">
+                    <span>Recent 1-Shot Live Executions</span>
+                    <span className="text-[10.5px] font-medium text-[#64748b]">{wallExecutions.length} logged</span>
+                  </div>
+                  {wallExecutions.length === 0 ? (
+                    <div className="p-4 text-center text-[11px] text-[#64748b]">
+                      Idle — waiting for a new live row or an allowed test number.
+                    </div>
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                      {wallExecutions.slice(0, 8).map((ex: any) => (
+                        <div key={ex.id} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                          <div>
+                            <div className="font-bold text-[#0f172a]">{ex.customerName || 'Lead'} · {ex.phoneKey}</div>
+                            {ex.lastError && <div className="text-[10px] text-rose-600 truncate max-w-[220px]">{ex.lastError}</div>}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-purple-50 text-[#6d28d9] font-semibold">
+                              Call: {ex.callStatus}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
+                              WA: {ex.waStatus}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -2342,6 +3223,232 @@ export const AiWhatsappMateView: React.FC<AiWhatsappMateViewProps> = ({ initialT
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowRuleModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 font-semibold">Cancel</button>
               <button type="button" onClick={handleSaveRule} className="px-4 py-2 rounded-xl bg-[#6d28d9] text-white font-semibold">Save Rule</button>
+            </div>
+          </div>
+
+          {/* OUTREACH SAFETY FIREWALL / BORDER (Protects all existing showcase data) */}
+          <div className="bg-white rounded-2xl p-6 border border-[#eef0f6] shadow-theme-card space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className={`p-2.5 rounded-xl ${wallConfig.wallEnabled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-[#0f172a]">
+                      Outreach Safety Wall (Historical Data Protection)
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${wallConfig.wallEnabled
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-100 text-amber-800 border border-amber-200'
+                        }`}
+                    >
+                      {wallConfig.wallEnabled ? 'WALL ACTIVE · EXISTING DATA BLOCKED' : 'WALL OFF'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#64748b] mt-0.5">
+                    Hard-blocks AI Voice Calling &amp; AI WhatsApp Mate from touching any existing showcase data. Only newly generated live rows (or numbers explicitly listed below) can be called/messaged once, then the pipeline stops cleanly.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingWall}
+                onClick={() => handleSaveWall({ lockCurrentDataNow: true, wallEnabled: true })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Lock Current Data Now
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div>
+                  <label className="font-bold text-[#0f172a]">
+                    Allowed Live / Test Phone Numbers (Comma or new-line separated)
+                  </label>
+                  <p className="text-[11px] text-[#64748b] mb-1.5">
+                    Enter the 10-digit numbers you want AI Calling &amp; AI WhatsApp Mate to work on. All other existing DB rows stay strictly blocked.
+                  </p>
+                  <textarea
+                    rows={3}
+                    value={allowedPhonesText}
+                    onChange={(e) => setAllowedPhonesText(e.target.value)}
+                    placeholder="e.g., 7217697876, 9810012345"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.wallEnabled}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, wallEnabled: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Block Existing Data</div>
+                      <div className="text-[10.5px] text-[#64748b]">Protects all rows before cutoff</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.strictAllowlistOnly}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, strictAllowlistOnly: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Whitelist Numbers Only</div>
+                      <div className="text-[10.5px] text-[#64748b]">Only listed numbers allowed</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoCallNewRows}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoCallNewRows: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-[#6d28d9]"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto Call New Row</div>
+                      <div className="text-[10.5px] text-[#64748b]">1-shot AI Voice call on arrival</div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallConfig.autoWaAfterCall}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, autoWaAfterCall: e.target.checked }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-[#0f172a]">Auto WA After Call</div>
+                      <div className="text-[10.5px] text-[#64748b]">Send WA if unconverted post-call</div>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl border border-purple-200/70 bg-purple-50/40">
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI Calling Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.callDelayMinutes ?? 4.5}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, callDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-[#0f172a] block mb-1">
+                      AI WhatsApp Follow-Up Delay (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="1440"
+                      value={wallConfig.waDelayMinutes ?? 10}
+                      onChange={(e) => setWallConfig((w: any) => ({ ...w, waDelayMinutes: Number(e.target.value) }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingWall}
+                    onClick={() => handleSaveWall()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6d28d9] hover:bg-[#5b21b6] text-white text-xs font-semibold"
+                  >
+                    {savingWall && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Save Wall &amp; Allowed Numbers
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-3 text-xs">
+                <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-200/80 space-y-3">
+                  <div className="font-bold text-[#1e1b4b]">
+                    Trigger Live Row Pipeline (1-Shot Call → Unconverted → AI WhatsApp → Idle)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      value={testRowForm.customerName}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, customerName: e.target.value }))}
+                      placeholder="Customer Name"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                    <input
+                      value={testRowForm.phone}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, phone: e.target.value }))}
+                      placeholder="10-digit Phone"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                    />
+                    <input
+                      value={testRowForm.amountInr}
+                      onChange={(e) => setTestRowForm((f) => ({ ...f, amountInr: e.target.value }))}
+                      placeholder="Amount ₹"
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={testingRow}
+                      onClick={handleTriggerLiveRowTest}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                      {testingRow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                      Run Live Row (Call + WA)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-[#0f172a] flex items-center justify-between">
+                    <span>Recent 1-Shot Live Executions</span>
+                    <span className="text-[10.5px] font-medium text-[#64748b]">{wallExecutions.length} logged</span>
+                  </div>
+                  {wallExecutions.length === 0 ? (
+                    <div className="p-4 text-center text-[11px] text-[#64748b]">
+                      Idle — waiting for a new live row or an allowed test number.
+                    </div>
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                      {wallExecutions.slice(0, 8).map((ex: any) => (
+                        <div key={ex.id} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                          <div>
+                            <div className="font-bold text-[#0f172a]">{ex.customerName || 'Lead'} · {ex.phoneKey}</div>
+                            {ex.lastError && <div className="text-[10px] text-rose-600 truncate max-w-[220px]">{ex.lastError}</div>}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-purple-50 text-[#6d28d9] font-semibold">
+                              Call: {ex.callStatus}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
+                              WA: {ex.waStatus}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>

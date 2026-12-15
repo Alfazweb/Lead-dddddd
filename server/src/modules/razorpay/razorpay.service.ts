@@ -17,6 +17,7 @@ import { verifyRazorpaySignature } from '../../utils/crypto';
 import { env } from '../../config/env';
 import { journeysService } from '../journeys/journeys.service';
 import { aiWhatsappService } from '../ai-whatsapp/ai-whatsapp.service';
+import { noPaymentLeadsService } from '../no-payment-leads/no-payment-leads.service';
 
 export interface WebhookProcessingResult {
   status: 'PROCESSED' | 'IGNORED_DUPLICATE' | 'INVALID_SIGNATURE' | 'FAILED';
@@ -177,6 +178,11 @@ export class RazorpayService {
         await journeysService.ingestRazorpayPaymentAndSync(paymentEntity).catch((e: any) =>
           console.warn('[Razorpay Webhook] Journey auto-merge warning:', e?.message)
         );
+        if (customerPhone) {
+          await noPaymentLeadsService
+            .markMovedToRazorpay(customerPhone, paymentEntity.notes?.company_code || 'GLOBALINCH', paymentEntity.notes?.category_code || 'PALMISTRY', rzpOrderId, rzpPaymentId)
+            .catch(() => null);
+        }
         // Auto-attribute & dispatch WhatsApp Thank-You if customer was engaged by an AI WhatsApp Mate campaign
         await aiWhatsappService
           .handlePaymentCapturedNotification({
@@ -366,6 +372,25 @@ export class RazorpayService {
           await journeysService.ingestRazorpayPaymentAndSync(paymentEntity).catch((e: any) =>
             console.warn('[Razorpay Webhook] Failed attempt merge warning:', e?.message)
           );
+          if (paymentEntity.contact) {
+            await noPaymentLeadsService
+              .markMovedToRazorpay(
+                paymentEntity.contact,
+                paymentEntity.notes?.company_code || 'GLOBALINCH',
+                paymentEntity.notes?.category_code || 'PALMISTRY',
+                paymentEntity.order_id,
+                paymentEntity.id
+              )
+              .catch(() => null);
+            aiWhatsappService
+              .triggerNewLiveRowWorkflow({
+                phone: paymentEntity.contact,
+                customerName: paymentEntity.notes?.customer_name || 'Customer',
+                amountInr: Number(paymentEntity.amount || 0) / 100,
+                rowTimestamp: new Date(),
+              })
+              .catch(() => null);
+          }
         }
         await db
           .update(rawWebhookEvents)

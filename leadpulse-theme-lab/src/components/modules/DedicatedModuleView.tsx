@@ -5,6 +5,7 @@ import { NavigationModule } from '../../lib/types';
 import { AutomationHubView } from './automation/AutomationHubView';
 import { CustomerListView } from './customers/CustomerListView';
 import { LeadManagementView } from './leads/LeadManagementView';
+import { NoPaymentLeadsView } from './leads/NoPaymentLeadsView';
 import { RazorpayPaymentsView } from './razorpay/RazorpayPaymentsView';
 import { MarketingView } from './marketing/MarketingView';
 import { ReportsCentreView } from './reports/ReportsCentreView';
@@ -65,6 +66,8 @@ export const DedicatedModuleView: React.FC<DedicatedModuleViewProps> = ({
         return <AutomationHubView />;
       case 'leads':
         return <LeadManagementView />;
+      case 'no-payment-leads':
+        return <NoPaymentLeadsView />;
       case 'customers':
         return <CustomerListView />;
       case 'razorpay':
@@ -132,6 +135,12 @@ export const DedicatedModuleView: React.FC<DedicatedModuleViewProps> = ({
           section: 'Lead & Customers',
           title: 'Lead Management & Journey Explorer',
           desc: 'Unified 1-row-per-customer journeys combining Razorpay attempts, upgrades, Meta ads, and AI Telemate status.',
+        };
+      case 'no-payment-leads':
+        return {
+          section: 'Lead & Customers',
+          title: 'No Payment Lead Management',
+          desc: 'Form-filled leads who never clicked Pay (excluded from Razorpay). Auto AI Call in 4–5m & AI WhatsApp check in 10m.',
         };
       case 'customers':
         return {

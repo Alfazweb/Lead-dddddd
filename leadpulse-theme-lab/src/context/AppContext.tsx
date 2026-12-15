@@ -132,10 +132,10 @@ export function resolveActiveDateRange(
       return { startDate: s, endDate: e };
     }
     case 'THIS_MONTH': {
-      return { startDate: `${year}-11-01`, endDate: `${year}-11-30` };
+      return { startDate: `${year}-11-01`, endDate: `${year}-12-15` };
     }
     case 'LAST_MONTH': {
-      return { startDate: `${year}-10-01`, endDate: `${year}-10-31` };
+      return { startDate: `${year}-09-01`, endDate: `${year}-10-31` };
     }
     default:
       return { startDate: undefined, endDate: undefined };
@@ -146,6 +146,7 @@ export type NavigationModule =
   | 'overview'
   | 'category-workspace'
   | 'leads'
+  | 'no-payment-leads'
   | 'customers'
   | 'automation-hub'
   | 'vertical-palmistry'
@@ -158,6 +159,7 @@ export type NavigationModule =
   | 'ai-element'
   | 'wati'
   | 'whatsapp-ai'
+  | 'wa-crm'
   | 'reports'
   | 'integration-health'
   | 'users'

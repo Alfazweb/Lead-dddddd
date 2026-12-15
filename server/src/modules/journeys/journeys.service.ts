@@ -4,30 +4,108 @@ import { swrCache } from '../../utils/swr-cache';
 const JOURNEY_SWR_OPTIONS = { freshMs: 45_000, staleMs: 600_000 };
 
 export interface WorkspaceTables {
-  key: 'globalinch_vastuwheel' | 'vastushikhar_vastu';
-  journeysTable: 'customer_journeys' | 'vastushikhar_vastu_customer_journeys';
-  rzpTable: 'razorpay_november_raw_payments' | 'vastushikhar_vastu_razorpay_november_raw_payments';
-  metaTable: 'meta_november_raw_insights' | 'vastushikhar_vastu_meta_november_raw_insights';
+  key: string;
+  journeysTable: string;
+  rzpTable: string;
+  metaTable: string;
   defaultFailedTicketInr: number;
 }
 
 export function resolveWorkspaceTables(companyCode?: string | null, categoryCode?: string | null): WorkspaceTables {
   const comp = String(companyCode || 'GLOBALINCH').trim().toUpperCase();
-  const cat = String(categoryCode || '').trim().toUpperCase();
-  if (comp === 'VASTU_SHIKHAR' && (!cat || cat === 'VASTU' || cat === 'ALL')) {
+  const catRaw = String(categoryCode || '').trim().toUpperCase();
+  const cat = catRaw === 'VASTUWHEEL' ? 'VASTU_REPORT' : catRaw === 'VASTU-WEBINAR' ? 'ASTROSHI' : catRaw;
+
+  if (comp === 'ALL') {
     return {
-      key: 'vastushikhar_vastu',
-      journeysTable: 'vastushikhar_vastu_customer_journeys',
-      rzpTable: 'vastushikhar_vastu_razorpay_november_raw_payments',
-      metaTable: 'vastushikhar_vastu_meta_november_raw_insights',
+      key: 'demo_all',
+      journeysTable: 'demo_cj_all',
+      rzpTable: 'demo_rzp_all',
+      metaTable: 'demo_meta_all',
+      defaultFailedTicketInr: 1499,
+    };
+  }
+
+  if (comp === 'GLOBALINCH') {
+    if (cat === 'PALMISTRY') {
+      return {
+        key: 'demo_globalinch_palmistry',
+        journeysTable: 'demo_cj_globalinch_palmistry',
+        rzpTable: 'demo_rzp_globalinch_palmistry',
+        metaTable: 'demo_meta_globalinch_palmistry',
+        defaultFailedTicketInr: 999,
+      };
+    }
+    if (cat === 'ALL') {
+      return {
+        key: 'demo_globalinch_all',
+        journeysTable: 'demo_cj_globalinch_all',
+        rzpTable: 'demo_rzp_globalinch_all',
+        metaTable: 'demo_meta_globalinch_all',
+        defaultFailedTicketInr: 1499,
+      };
+    }
+    return {
+      key: 'demo_globalinch_vastu_report',
+      journeysTable: 'demo_cj_globalinch_vastu_report',
+      rzpTable: 'demo_rzp_globalinch_vastu_report',
+      metaTable: 'demo_meta_globalinch_vastu_report',
+      defaultFailedTicketInr: 1499,
+    };
+  }
+
+  if (comp === 'VASTU_SHIKHAR') {
+    if (cat === 'ASTROLOGY') {
+      return {
+        key: 'demo_vastu_shikhar_astrology',
+        journeysTable: 'demo_cj_vastu_shikhar_astrology',
+        rzpTable: 'demo_rzp_vastu_shikhar_astrology',
+        metaTable: 'demo_meta_vastu_shikhar_astrology',
+        defaultFailedTicketInr: 1199,
+      };
+    }
+    if (cat === 'CONSULTANCY') {
+      return {
+        key: 'demo_vastu_shikhar_consultancy',
+        journeysTable: 'demo_cj_vastu_shikhar_consultancy',
+        rzpTable: 'demo_rzp_vastu_shikhar_consultancy',
+        metaTable: 'demo_meta_vastu_shikhar_consultancy',
+        defaultFailedTicketInr: 4999,
+      };
+    }
+    if (cat === 'ALL') {
+      return {
+        key: 'demo_vastu_shikhar_all',
+        journeysTable: 'demo_cj_vastu_shikhar_all',
+        rzpTable: 'demo_rzp_vastu_shikhar_all',
+        metaTable: 'demo_meta_vastu_shikhar_all',
+        defaultFailedTicketInr: 97,
+      };
+    }
+    return {
+      key: 'demo_vastu_shikhar_vastu',
+      journeysTable: 'demo_cj_vastu_shikhar_vastu',
+      rzpTable: 'demo_rzp_vastu_shikhar_vastu',
+      metaTable: 'demo_meta_vastu_shikhar_vastu',
       defaultFailedTicketInr: 97,
     };
   }
+
+  if (comp === 'MANGO_TREE') {
+    return {
+      key: 'demo_mango_tree_astroshi',
+      journeysTable: 'demo_cj_mango_tree_astroshi',
+      rzpTable: 'demo_rzp_mango_tree_astroshi',
+      metaTable: 'demo_meta_mango_tree_astroshi',
+      defaultFailedTicketInr: 499,
+    };
+  }
+
   return {
-    key: 'globalinch_vastuwheel',
-    journeysTable: 'customer_journeys',
-    rzpTable: 'razorpay_november_raw_payments',
-    metaTable: 'meta_november_raw_insights',
+    key: 'demo_all',
+    journeysTable: 'demo_cj_all',
+    rzpTable: 'demo_rzp_all',
+    metaTable: 'demo_meta_all',
     defaultFailedTicketInr: 1499,
   };
 }
@@ -2990,6 +3068,346 @@ export class JourneysService {
       funnels: funnelsRes.rows,
       recentJourneys: journeysRes.rows,
     };
+  }
+
+  /**
+   * 4-Month Before vs After LeadPulse ROI Comparison (supports date ranges + per-company/category scope)
+   */
+  async getBeforeAfterComparison(filters: {
+    companyCode?: string;
+    categoryCode?: string;
+    beforeStart?: string;
+    beforeEnd?: string;
+    afterStart?: string;
+    afterEnd?: string;
+  }) {
+    const ws = resolveWorkspaceTables(filters.companyCode, filters.categoryCode);
+    const comp = String(filters.companyCode || 'ALL').trim().toUpperCase();
+    const catRaw = String(filters.categoryCode || 'ALL').trim().toUpperCase();
+    const cat = catRaw === 'VASTUWHEEL' ? 'VASTU_REPORT' : catRaw === 'VASTU-WEBINAR' ? 'ASTROSHI' : catRaw;
+    const bStart = filters.beforeStart || '2026-09-01';
+    const bEnd = filters.beforeEnd || '2026-10-31';
+    const aStart = filters.afterStart || '2026-11-01';
+    const aEnd = filters.afterEnd || '2026-12-15';
+
+    const cacheKey = `journeys:${ws.key}:beforeAfter:${comp}:${cat}:${bStart}:${bEnd}:${aStart}:${aEnd}`;
+    return swrCache.getOrRevalidate(
+      cacheKey,
+      async () => {
+        const scopeConds: string[] = [];
+        const scopeVals: any[] = [];
+        if (comp && comp !== 'ALL') {
+          scopeVals.push(comp);
+          scopeConds.push(`company_code = $${scopeVals.length}`);
+        }
+        if (cat && cat !== 'ALL') {
+          scopeVals.push(cat);
+          scopeConds.push(`category_code = $${scopeVals.length}`);
+        }
+        const scopeWhere = scopeConds.length ? scopeConds.join(' AND ') : 'TRUE';
+
+        const pIdx = scopeVals.length;
+        const rangeParams = [...scopeVals, bStart, bEnd, aStart, aEnd];
+        const bStartP = `$${pIdx + 1}`;
+        const bEndP = `$${pIdx + 2}`;
+        const aStartP = `$${pIdx + 3}`;
+        const aEndP = `$${pIdx + 4}`;
+
+        const [jRes, mRes, monthRes, campRes, catRes] = await Promise.all([
+          pool.query(
+            `SELECT
+              CASE
+                WHEN (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${bStartP}::date AND ${bEndP}::date THEN 'BEFORE'
+                WHEN (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${aStartP}::date AND ${aEndP}::date THEN 'AFTER'
+              END AS period,
+              count(*)::int AS journeys,
+              count(*) FILTER (WHERE tracking_status = 'FULL_TRACKED')::int AS tracked_count,
+              count(*) FILTER (WHERE final_status = 'CAPTURED')::int AS captured_count,
+              count(*) FILTER (WHERE failed_attempts_count > 0)::int AS failed_checkouts,
+              count(*) FILTER (WHERE recovered_after_failure = TRUE)::int AS recovered_checkouts,
+              count(*) FILTER (WHERE ai_call_attempts > 0)::int AS ai_calls,
+              count(*) FILTER (WHERE wa_chat_status IN ('SENT','REPLIED','RECOVERED_BY_WA'))::int AS wa_chats,
+              coalesce(sum(total_captured_revenue_inr), 0)::float AS gross_revenue_inr,
+              coalesce(sum(total_net_revenue_inr), 0)::float AS net_revenue_inr,
+              coalesce(sum(ai_recovered_revenue_inr), 0)::float AS ai_calling_profit_inr,
+              coalesce(sum(wa_recovered_revenue_inr), 0)::float AS wa_profit_inr,
+              coalesce(sum(CASE WHEN recovered_after_failure = FALSE AND final_status = 'CAPTURED' THEN total_captured_revenue_inr ELSE 0 END), 0)::float AS direct_meta_rev_inr
+            FROM demo_customer_journeys
+            WHERE (${scopeWhere})
+              AND (
+                (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${bStartP}::date AND ${bEndP}::date
+                OR (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${aStartP}::date AND ${aEndP}::date
+              )
+            GROUP BY 1`,
+            rangeParams
+          ),
+          pool.query(
+            `SELECT
+              CASE
+                WHEN date_start BETWEEN ${bStartP}::date AND ${bEndP}::date THEN 'BEFORE'
+                WHEN date_start BETWEEN ${aStartP}::date AND ${aEndP}::date THEN 'AFTER'
+              END AS period,
+              coalesce(sum(spend), 0)::float AS spend_inr,
+              coalesce(sum(wasted_spend_inr), 0)::float AS wasted_spend_inr,
+              coalesce(sum(leads_count), 0)::int AS leads,
+              coalesce(sum(impressions), 0)::bigint AS impressions,
+              coalesce(sum(clicks), 0)::bigint AS clicks
+            FROM demo_meta_insights
+            WHERE (${scopeWhere})
+              AND (
+                date_start BETWEEN ${bStartP}::date AND ${bEndP}::date
+                OR date_start BETWEEN ${aStartP}::date AND ${aEndP}::date
+              )
+            GROUP BY 1`,
+            rangeParams
+          ),
+          pool.query(
+            `WITH jm AS (
+              SELECT
+                demo_month AS month,
+                min(demo_phase) AS phase,
+                count(*) FILTER (WHERE tracking_status = 'FULL_TRACKED')::int AS tracked,
+                count(*)::int AS journeys,
+                coalesce(sum(total_captured_revenue_inr), 0)::float AS revenue_inr,
+                coalesce(sum(ai_recovered_revenue_inr), 0)::float AS ai_calling_profit_inr,
+                coalesce(sum(wa_recovered_revenue_inr), 0)::float AS wa_profit_inr
+              FROM demo_customer_journeys
+              WHERE ${scopeWhere}
+              GROUP BY 1
+            ),
+            mm AS (
+              SELECT
+                to_char(date_start, 'YYYY-MM') AS month,
+                coalesce(sum(spend), 0)::float AS spend_inr,
+                coalesce(sum(wasted_spend_inr), 0)::float AS wasted_spend_inr,
+                coalesce(sum(leads_count), 0)::int AS leads
+              FROM demo_meta_insights
+              WHERE ${scopeWhere}
+              GROUP BY 1
+            )
+            SELECT
+              coalesce(jm.month, mm.month) AS month,
+              coalesce(jm.phase, CASE WHEN coalesce(jm.month, mm.month) >= '2026-11' THEN 'AFTER' ELSE 'BEFORE' END) AS phase,
+              coalesce(mm.leads, 0)::int AS leads,
+              coalesce(jm.journeys, 0)::int AS journeys,
+              coalesce(jm.tracked, 0)::int AS tracked,
+              coalesce(mm.spend_inr, 0)::float AS spend_inr,
+              coalesce(mm.wasted_spend_inr, 0)::float AS wasted_spend_inr,
+              coalesce(jm.revenue_inr, 0)::float AS revenue_inr,
+              coalesce(jm.ai_calling_profit_inr, 0)::float AS ai_calling_profit_inr,
+              coalesce(jm.wa_profit_inr, 0)::float AS wa_profit_inr
+            FROM jm FULL OUTER JOIN mm ON jm.month = mm.month
+            ORDER BY 1 ASC`,
+            scopeVals
+          ),
+          pool.query(
+            `WITH mc AS (
+              SELECT
+                campaign_id,
+                max(campaign_name) AS campaign_name,
+                max(effective_status) AS effective_status,
+                coalesce(sum(spend) FILTER (WHERE date_start BETWEEN ${bStartP}::date AND ${bEndP}::date), 0)::float AS before_spend,
+                coalesce(sum(leads_count) FILTER (WHERE date_start BETWEEN ${bStartP}::date AND ${bEndP}::date), 0)::int AS before_leads,
+                coalesce(sum(impressions) FILTER (WHERE date_start BETWEEN ${bStartP}::date AND ${bEndP}::date), 0)::bigint AS before_imp,
+                coalesce(sum(clicks) FILTER (WHERE date_start BETWEEN ${bStartP}::date AND ${bEndP}::date), 0)::bigint AS before_clicks,
+                coalesce(sum(spend) FILTER (WHERE date_start BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::float AS after_spend,
+                coalesce(sum(leads_count) FILTER (WHERE date_start BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::int AS after_leads,
+                coalesce(sum(impressions) FILTER (WHERE date_start BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::bigint AS after_imp,
+                coalesce(sum(clicks) FILTER (WHERE date_start BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::bigint AS after_clicks,
+                coalesce(avg(video_hold_rate) FILTER (WHERE date_start BETWEEN ${bStartP}::date AND ${bEndP}::date), 0)::float AS before_hold,
+                coalesce(avg(video_hold_rate) FILTER (WHERE date_start BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::float AS after_hold
+              FROM demo_meta_insights
+              WHERE ${scopeWhere}
+              GROUP BY campaign_id
+            ),
+            jc AS (
+              SELECT
+                meta_campaign_id AS campaign_id,
+                coalesce(sum(total_captured_revenue_inr) FILTER (WHERE (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${bStartP}::date AND ${bEndP}::date), 0)::float AS before_rev,
+                coalesce(sum(total_captured_revenue_inr) FILTER (WHERE (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::float AS after_rev,
+                coalesce(sum(ai_recovered_revenue_inr) FILTER (WHERE (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::float AS after_ai_rev,
+                coalesce(sum(wa_recovered_revenue_inr) FILTER (WHERE (last_attempt_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${aStartP}::date AND ${aEndP}::date), 0)::float AS after_wa_rev
+              FROM demo_customer_journeys
+              WHERE ${scopeWhere} AND meta_campaign_id IS NOT NULL
+              GROUP BY meta_campaign_id
+            )
+            SELECT mc.*, coalesce(jc.before_rev, 0)::float AS before_rev, coalesce(jc.after_rev, 0)::float AS after_rev,
+                   coalesce(jc.after_ai_rev, 0)::float AS after_ai_rev, coalesce(jc.after_wa_rev, 0)::float AS after_wa_rev
+            FROM mc LEFT JOIN jc ON mc.campaign_id = jc.campaign_id
+            ORDER BY (coalesce(jc.after_rev, 0) - mc.after_spend) DESC`,
+            rangeParams
+          ),
+          pool.query(
+            `WITH cj AS (
+              SELECT company_code, category_code,
+                coalesce(sum(total_captured_revenue_inr) FILTER (WHERE demo_phase = 'BEFORE'), 0)::float AS before_rev,
+                coalesce(sum(total_captured_revenue_inr) FILTER (WHERE demo_phase = 'AFTER'), 0)::float AS after_rev,
+                coalesce(sum(ai_recovered_revenue_inr) FILTER (WHERE demo_phase = 'AFTER'), 0)::float AS ai_calling_profit,
+                coalesce(sum(wa_recovered_revenue_inr) FILTER (WHERE demo_phase = 'AFTER'), 0)::float AS wa_profit,
+                coalesce(sum(CASE WHEN demo_phase = 'AFTER' AND recovered_after_failure = FALSE AND final_status = 'CAPTURED' THEN total_captured_revenue_inr ELSE 0 END), 0)::float AS direct_after_rev
+              FROM demo_customer_journeys
+              GROUP BY 1, 2
+            ),
+            cm AS (
+              SELECT company_code, category_code,
+                coalesce(sum(spend) FILTER (WHERE demo_phase = 'BEFORE'), 0)::float AS before_spend,
+                coalesce(sum(spend) FILTER (WHERE demo_phase = 'AFTER'), 0)::float AS after_spend,
+                coalesce(sum(leads_count) FILTER (WHERE demo_phase = 'BEFORE'), 0)::int AS before_leads,
+                coalesce(sum(leads_count) FILTER (WHERE demo_phase = 'AFTER'), 0)::int AS after_leads
+              FROM demo_meta_insights
+              GROUP BY 1, 2
+            )
+            SELECT cj.*, cm.before_spend, cm.after_spend, cm.before_leads, cm.after_leads
+            FROM cj JOIN cm ON cj.company_code = cm.company_code AND cj.category_code = cm.category_code
+            ORDER BY (cj.after_rev - cm.after_spend) DESC`
+          ),
+        ]);
+
+        const jMap = new Map(jRes.rows.map((r: any) => [r.period, r]));
+        const mMap = new Map(mRes.rows.map((r: any) => [r.period, r]));
+
+        const buildSide = (key: 'BEFORE' | 'AFTER') => {
+          const j = jMap.get(key) || {};
+          const m = mMap.get(key) || {};
+          const journeys = Number(j.journeys || 0);
+          const tracked = Number(j.tracked_count || 0);
+          const spend = Math.round(Number(m.spend_inr || 0));
+          const grossRev = Math.round(Number(j.gross_revenue_inr || 0));
+          const aiCallProfit = Math.round(Number(j.ai_calling_profit_inr || 0));
+          const waProfit = Math.round(Number(j.wa_profit_inr || 0));
+          const directRev = Math.round(Number(j.direct_meta_rev_inr || 0));
+          const netProfit = grossRev - spend;
+          const metaOptProfit = key === 'AFTER' ? Math.max(0, netProfit - aiCallProfit - waProfit) : Math.min(0, netProfit);
+          const imp = Number(m.impressions || 0);
+          const clk = Number(m.clicks || 0);
+          const leads = Number(m.leads || 0);
+          return {
+            journeys,
+            leads,
+            trackedPct: journeys > 0 ? Math.round((tracked / journeys) * 100) : 0,
+            failedCheckouts: Number(j.failed_checkouts || 0),
+            recoveredCheckouts: Number(j.recovered_checkouts || 0),
+            aiCalls: Number(j.ai_calls || 0),
+            aiCallingProfitInr: aiCallProfit,
+            waChats: Number(j.wa_chats || 0),
+            waProfitInr: waProfit,
+            metaOptimizationProfitInr: metaOptProfit,
+            directMetaRevInr: directRev,
+            grossRevenueInr: grossRev,
+            metaSpendInr: spend,
+            wastedSpendInr: Math.round(Number(m.wasted_spend_inr || 0)),
+            netProfitInr: netProfit,
+            roas: spend > 0 ? Number((grossRev / spend).toFixed(2)) : 0,
+            ctr: imp > 0 ? Number(((clk / imp) * 100).toFixed(2)) : 0,
+            cplInr: leads > 0 ? Math.round(spend / leads) : 0,
+          };
+        };
+
+        const before = buildSide('BEFORE');
+        const after = buildSide('AFTER');
+
+        return {
+          scope: { companyCode: comp, categoryCode: cat, beforeStart: bStart, beforeEnd: bEnd, afterStart: aStart, afterEnd: aEnd },
+          before,
+          after,
+          deltas: {
+            profitLiftInr: after.netProfitInr - before.netProfitInr,
+            revenueGrowthPct: before.grossRevenueInr > 0 ? Math.round(((after.grossRevenueInr - before.grossRevenueInr) / before.grossRevenueInr) * 100) : 0,
+            roasLift: Number((after.roas - before.roas).toFixed(2)),
+            cplDropPct: before.cplInr > 0 ? Math.round(((before.cplInr - after.cplInr) / before.cplInr) * 100) : 0,
+            leadsGrowthPct: before.leads > 0 ? Math.round(((after.leads - before.leads) / before.leads) * 100) : 0,
+            wastedSpendSavedInr: Math.max(0, before.wastedSpendInr - after.wastedSpendInr),
+            recoveryRateAfterPct: after.failedCheckouts > 0 ? Math.round((after.recoveredCheckouts / after.failedCheckouts) * 100) : 0,
+          },
+          monthlyTrend: monthRes.rows.map((r: any) => {
+            const spend = Math.round(Number(r.spend_inr || 0));
+            const rev = Math.round(Number(r.revenue_inr || 0));
+            const net = rev - spend;
+            const aiP = Math.round(Number(r.ai_calling_profit_inr || 0));
+            const waP = Math.round(Number(r.wa_profit_inr || 0));
+            return {
+              month: r.month,
+              phase: r.phase,
+              leads: Number(r.leads || 0),
+              trackedPct: Number(r.journeys || 0) > 0 ? Math.round((Number(r.tracked || 0) / Number(r.journeys || 1)) * 100) : 0,
+              spendInr: spend,
+              wastedSpendInr: Math.round(Number(r.wasted_spend_inr || 0)),
+              revenueInr: rev,
+              netProfitInr: net,
+              aiCallingProfitInr: aiP,
+              waProfitInr: waP,
+              metaProfitInr: r.phase === 'AFTER' ? Math.max(0, net - aiP - waP) : Math.min(0, net),
+              roas: spend > 0 ? Number((rev / spend).toFixed(2)) : 0,
+            };
+          }),
+          campaignsComparison: campRes.rows.map((c: any) => {
+            const bSpend = Math.round(Number(c.before_spend || 0));
+            const aSpend = Math.round(Number(c.after_spend || 0));
+            const bRev = Math.round(Number(c.before_rev || 0));
+            const aRev = Math.round(Number(c.after_rev || 0));
+            const bProfit = bRev - bSpend;
+            const aProfit = aRev - aSpend;
+            const bLeads = Number(c.before_leads || 0);
+            const aLeads = Number(c.after_leads || 0);
+            const bImp = Number(c.before_imp || 0);
+            const aImp = Number(c.after_imp || 0);
+            const bClk = Number(c.before_clicks || 0);
+            const aClk = Number(c.after_clicks || 0);
+            return {
+              campaignId: c.campaign_id,
+              campaignName: c.campaign_name,
+              effectiveStatus: c.effective_status,
+              beforeSpendInr: bSpend,
+              afterSpendInr: aSpend,
+              beforeLeads: bLeads,
+              afterLeads: aLeads,
+              leadsLift: aLeads - bLeads,
+              beforeCtr: bImp > 0 ? Number(((bClk / bImp) * 100).toFixed(2)) : 0,
+              afterCtr: aImp > 0 ? Number(((aClk / aImp) * 100).toFixed(2)) : 0,
+              beforeCplInr: bLeads > 0 ? Math.round(bSpend / bLeads) : 0,
+              afterCplInr: aLeads > 0 ? Math.round(aSpend / aLeads) : 0,
+              beforeHoldRate: Number(Number(c.before_hold || 0).toFixed(1)),
+              afterHoldRate: Number(Number(c.after_hold || 0).toFixed(1)),
+              beforeRevenueInr: bRev,
+              afterRevenueInr: aRev,
+              beforeProfitInr: bProfit,
+              afterProfitInr: aProfit,
+              profitLiftInr: aProfit - bProfit,
+              afterAiCallRevInr: Math.round(Number(c.after_ai_rev || 0)),
+              afterWaRevInr: Math.round(Number(c.after_wa_rev || 0)),
+              beforeRoas: bSpend > 0 ? Number((bRev / bSpend).toFixed(2)) : 0,
+              afterRoas: aSpend > 0 ? Number((aRev / aSpend).toFixed(2)) : 0,
+            };
+          }),
+          categoryBreakdown: catRes.rows.map((r: any) => {
+            const bProfit = Math.round(Number(r.before_rev || 0) - Number(r.before_spend || 0));
+            const aRev = Math.round(Number(r.after_rev || 0));
+            const aSpend = Math.round(Number(r.after_spend || 0));
+            const aProfit = aRev - aSpend;
+            const aiP = Math.round(Number(r.ai_calling_profit || 0));
+            const waP = Math.round(Number(r.wa_profit || 0));
+            const metaP = Math.max(0, aProfit - aiP - waP);
+            const dominantEngine =
+              aiP >= waP && aiP >= metaP ? 'AI Calling' : waP >= aiP && waP >= metaP ? 'WhatsApp AI Mate' : 'Meta Video & Funnel';
+            return {
+              companyCode: r.company_code,
+              categoryCode: r.category_code,
+              dominantEngine,
+              beforeLeads: Number(r.before_leads || 0),
+              afterLeads: Number(r.after_leads || 0),
+              beforeProfitInr: bProfit,
+              afterProfitInr: aProfit,
+              profitLiftInr: aProfit - bProfit,
+              aiCallingProfitInr: aiP,
+              waProfitInr: waP,
+              metaProfitInr: metaP,
+              afterRoas: aSpend > 0 ? Number((aRev / aSpend).toFixed(2)) : 0,
+            };
+          }),
+        };
+      },
+      JOURNEY_SWR_OPTIONS
+    );
   }
 
   /**

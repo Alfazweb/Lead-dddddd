@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../../middleware/auth.middleware';
 import { aiWhatsappService } from './ai-whatsapp.service';
+import { outreachGuardService } from './outreach-guard.service';
 
 const agentSchema = z.object({
   id: z.string().optional(),
@@ -90,6 +91,66 @@ export async function aiWhatsappRoutes(app: FastifyInstance) {
     return reply.send({
       data: await aiWhatsappService.getOverview(q.companyCode, q.categoryCode, q.startDate, q.endDate),
     });
+  });
+
+  // Dedicated Customer WhatsApp QR (AI WhatsApp Mate)
+  app.get('/api/v1/ai-whatsapp/qr/status', { preHandler: [requireAuth] }, async (_req, reply) => {
+    return reply.send({ success: true, data: await aiWhatsappService.getLiveQrStatus() });
+  });
+
+  app.post('/api/v1/ai-whatsapp/qr/connect', { preHandler: [requireAuth] }, async (_req, reply) => {
+    return reply.send({ success: true, data: await aiWhatsappService.connectQrSession() });
+  });
+
+  app.post('/api/v1/ai-whatsapp/qr/disconnect', { preHandler: [requireAuth] }, async (_req, reply) => {
+    return reply.send({ success: true, data: await aiWhatsappService.disconnectQrSession() });
+  });
+
+  // Outreach Safety Wall & Allowed Numbers
+  app.get('/api/v1/ai-whatsapp/outreach-wall', { preHandler: [requireAuth] }, async (_req, reply) => {
+    return reply.send({ data: await outreachGuardService.getStatusWithExecutions() });
+  });
+
+  app.post('/api/v1/ai-whatsapp/outreach-wall', { preHandler: [requireAuth] }, async (req, reply) => {
+    const body = (req.body || {}) as {
+      wallEnabled?: boolean;
+      strictAllowlistOnly?: boolean;
+      autoCallNewRows?: boolean;
+      autoWaAfterCall?: boolean;
+      callDelayMinutes?: number;
+      waDelayMinutes?: number;
+      allowedPhones?: string[] | string;
+      lockCurrentDataNow?: boolean;
+    };
+    const config = await outreachGuardService.updateConfig(body);
+    return reply.send({ ok: true, data: config });
+  });
+
+  app.post('/api/v1/ai-whatsapp/outreach-wall/lock-now', { preHandler: [requireAuth] }, async (_req, reply) => {
+    const config = await outreachGuardService.updateConfig({ wallEnabled: true, lockCurrentDataNow: true });
+    return reply.send({ ok: true, data: config });
+  });
+
+  app.post('/api/v1/ai-whatsapp/outreach-wall/trigger-live-row', { preHandler: [requireAuth] }, async (req, reply) => {
+    const body = (req.body || {}) as {
+      phone?: string;
+      customerName?: string;
+      amountInr?: number;
+      companyCode?: string;
+      categoryCode?: string;
+    };
+    if (!body.phone || String(body.phone).replace(/\D/g, '').length < 10) {
+      return reply.status(400).send({ ok: false, error: 'Valid 10-digit phone number is required' });
+    }
+    const res = await aiWhatsappService.triggerNewLiveRowWorkflow({
+      phone: body.phone,
+      customerName: body.customerName,
+      amountInr: body.amountInr,
+      companyCode: body.companyCode,
+      categoryCode: body.categoryCode,
+      rowTimestamp: new Date(),
+    });
+    return reply.status(res.ok ? 200 : 403).send(res);
   });
 
   // WhatsApp Accounts (QR + Meta Business API)

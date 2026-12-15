@@ -76,6 +76,7 @@ export const ALL_JOURNEY_COLUMNS: JourneyColumnConfig[] = [
 ];
 
 export type AiCrmQuickTabId = 'FAILED_UNCALLED' | 'ALL' | 'AI_CALLED' | 'AI_LINK_SENT' | 'AI_RECOVERED' | 'CAPTURED';
+export type NoPaymentQuickTabId = 'ALL' | 'SCHEDULED' | 'CALLED' | 'WA_SENT';
 
 interface JourneyFilterBarProps {
   filters: JourneyFilterState;
@@ -100,7 +101,7 @@ interface JourneyFilterBarProps {
   journeys: CustomerJourneyItem[];
   onRebuild?: () => Promise<void>;
   isRebuilding?: boolean;
-  mode?: 'LEAD_MANAGEMENT' | 'AI_CRM';
+  mode?: 'LEAD_MANAGEMENT' | 'AI_CRM' | 'NO_PAYMENT';
   hideDatePicker?: boolean;
   aiActiveTab?: AiCrmQuickTabId;
   onAiTabChange?: (tab: AiCrmQuickTabId) => void;
@@ -111,6 +112,14 @@ interface JourneyFilterBarProps {
     waLinkSent?: number;
     aiRecovered?: number;
     directPaid?: number;
+  };
+  noPaymentActiveTab?: NoPaymentQuickTabId;
+  onNoPaymentTabChange?: (tab: NoPaymentQuickTabId) => void;
+  noPaymentCounts?: {
+    all?: number;
+    scheduled?: number;
+    called?: number;
+    waSent?: number;
   };
 }
 
@@ -130,6 +139,9 @@ export const JourneyFilterBar: React.FC<JourneyFilterBarProps> = ({
   aiActiveTab = 'FAILED_UNCALLED',
   onAiTabChange,
   aiCounts,
+  noPaymentActiveTab = 'ALL',
+  onNoPaymentTabChange,
+  noPaymentCounts,
 }) => {
   type FilterCategoryId = 'COMBINED' | 'RAZORPAY' | 'META' | 'LANDING' | 'AI';
   type SourceBucketId = 'RAZORPAY' | 'META' | 'LANDING' | 'AI';
@@ -137,7 +149,7 @@ export const JourneyFilterBar: React.FC<JourneyFilterBarProps> = ({
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
   const [filterScope, setFilterScope] = useState<FilterCategoryId>('COMBINED');
   const [hoveredSource, setHoveredSource] = useState<SourceBucketId>('RAZORPAY');
-  const [hoveredParam, setHoveredParam] = useState<string>('finalStatus');
+  const [hoveredParam, setHoveredParam] = useState<string>(mode === 'NO_PAYMENT' ? 'landingFunnel' : 'finalStatus');
   const [optionSearch, setOptionSearch] = useState('');
   const [isColumnsOpen, setIsColumnsOpen] = useState(false);
 
@@ -345,9 +357,11 @@ export const JourneyFilterBar: React.FC<JourneyFilterBarProps> = ({
   ];
 
   const sourceBuckets: Array<{ id: SourceBucketId; label: string; desc: string; icon: any }> = [
-    { id: 'RAZORPAY', label: 'Razorpay Gateway', desc: 'Outcome, method, retries, bump', icon: CreditCard },
+    ...(mode !== 'NO_PAYMENT'
+      ? [{ id: 'RAZORPAY' as SourceBucketId, label: 'Razorpay Gateway', desc: 'Outcome, method, retries, bump', icon: CreditCard }]
+      : []),
     { id: 'META', label: 'Meta Ads Engine', desc: 'Campaign, ad set, creative, Reels', icon: TrendingUp },
-    { id: 'LANDING', label: 'Landing Pages & CRM', desc: 'Routes /fb4 /sales, language', icon: Globe },
+    { id: 'LANDING', label: 'Landing Pages & CRM', desc: 'Routes /palmistry /fb4, language', icon: Globe },
     { id: 'AI', label: 'AI Telemate', desc: 'Recovery calls & outcomes', icon: Bot },
   ];
 
@@ -512,7 +526,37 @@ export const JourneyFilterBar: React.FC<JourneyFilterBarProps> = ({
       {/* Row 1: Smart Quick Tabs + Exclude Test Toggle + Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#f1f5f9]">
         <div className="flex flex-wrap items-center gap-1.5">
-          {mode === 'AI_CRM' && onAiTabChange ? (
+          {mode === 'NO_PAYMENT' ? (
+            [
+              { id: 'ALL' as NoPaymentQuickTabId, label: 'All No-Payment Leads', count: noPaymentCounts?.all ?? summary.totalJourneys },
+              { id: 'SCHEDULED' as NoPaymentQuickTabId, label: 'AI Call Scheduled', count: noPaymentCounts?.scheduled ?? 0 },
+              { id: 'CALLED' as NoPaymentQuickTabId, label: 'AI Called', count: noPaymentCounts?.called ?? 0 },
+              { id: 'WA_SENT' as NoPaymentQuickTabId, label: 'WhatsApp Follow-Up Sent', count: noPaymentCounts?.waSent ?? 0 },
+            ].map((tab) => {
+              const isActive = noPaymentActiveTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onNoPaymentTabChange?.(tab.id)}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                    isActive
+                      ? 'bg-gradient-to-r from-[#6366f1] to-[#7c3aed] text-white shadow-sm shadow-purple-500/20'
+                      : 'bg-[#f8fafc] text-[#0f172a] border border-[#e2e8f0] hover:border-purple-300 hover:bg-purple-50/40'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-semibold tabular-nums ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-[#ede9fe] text-[#7c3aed]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })
+          ) : mode === 'AI_CRM' && onAiTabChange ? (
             (
               [
                 { id: 'FAILED_UNCALLED', label: 'Uncalled Failed Queue', count: aiCounts?.failedUncalled, alert: true },
@@ -585,19 +629,21 @@ export const JourneyFilterBar: React.FC<JourneyFilterBarProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Exclude ₹1 Test Payments Toggle */}
-          <button
-            type="button"
-            onClick={() => onChange((prev) => ({ ...prev, excludeTests: !prev.excludeTests }))}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
-              filters.excludeTests
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                : 'bg-white text-[#475569] border-[#cbd5e1] hover:bg-slate-50'
-            }`}
-            title="Filter out internal ₹1.00 test transactions"
-          >
-            {filters.excludeTests ? '✓ ₹1 Tests Hidden' : 'Show ₹1 Tests'}
-          </button>
+          {/* Exclude ₹1 Test Payments Toggle (only for Razorpay Journeys, not No-Payment) */}
+          {mode !== 'NO_PAYMENT' && (
+            <button
+              type="button"
+              onClick={() => onChange((prev) => ({ ...prev, excludeTests: !prev.excludeTests }))}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                filters.excludeTests
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  : 'bg-white text-[#475569] border-[#cbd5e1] hover:bg-slate-50'
+              }`}
+              title="Filter out internal ₹1.00 test transactions"
+            >
+              {filters.excludeTests ? '✓ ₹1 Tests Hidden' : 'Show ₹1 Tests'}
+            </button>
+          )}
 
           {onRebuild && (
             <button
@@ -734,7 +780,9 @@ export const JourneyFilterBar: React.FC<JourneyFilterBarProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {[
                     { id: 'COMBINED', label: 'Combined (All)', count: activeChips.length },
-                    { id: 'RAZORPAY', label: 'Razorpay', count: getCategorySelectedCount('RAZORPAY') },
+                    ...(mode !== 'NO_PAYMENT'
+                      ? [{ id: 'RAZORPAY', label: 'Razorpay', count: getCategorySelectedCount('RAZORPAY') }]
+                      : []),
                     { id: 'META', label: 'Meta Ads', count: getCategorySelectedCount('META') },
                     { id: 'LANDING', label: 'Landing Pages', count: getCategorySelectedCount('LANDING') },
                     { id: 'AI', label: 'AI Calling', count: getCategorySelectedCount('AI') },

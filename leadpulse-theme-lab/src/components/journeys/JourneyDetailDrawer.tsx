@@ -429,8 +429,27 @@ export const JourneyDetailDrawer: React.FC<JourneyDetailDrawerProps> = ({
               {/* WhatsApp Payment Link + Email Outreach Status Layer */}
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* WhatsApp & Payment Link Status Card + Redirect Icon */}
-                  <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3 flex items-center justify-between gap-3">
+                  {/* WhatsApp & Payment Link Status Card + Direct Redirect to AI WhatsApp Mate Inbox */}
+                  <div
+                    role={journey.phone_number ? 'button' : undefined}
+                    tabIndex={journey.phone_number ? 0 : undefined}
+                    onClick={() => {
+                      if (!journey.phone_number) return;
+                      const d10 = String(journey.phone_number || '').replace(/\D/g, '').slice(-10);
+                      onClose();
+                      setActiveModule('wa-crm');
+                      syncBrowserUrl(buildPathForModule('wa-crm'), {
+                        title: 'LeadPulse · WA CRM & Inbox',
+                        query: d10 ? { phone: d10 } : undefined,
+                      });
+                      if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new PopStateEvent('popstate'));
+                      }
+                    }}
+                    className={`rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3 flex items-center justify-between gap-3 ${
+                      journey.phone_number ? 'cursor-pointer hover:bg-emerald-50/80 hover:border-emerald-300 transition-colors' : ''
+                    }`}
+                  >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-800">
                         <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
@@ -447,23 +466,27 @@ export const JourneyDetailDrawer: React.FC<JourneyDetailDrawerProps> = ({
                             ? `Delivered (${Math.max(outreachData.whatsapp.linkSentCount, journey.ai_recovery_link_sent ? 1 : 0)} payment link${outreachData.whatsapp.linkSentCount > 1 ? 's' : ''})`
                             : outreachData.whatsapp.failedCount > 0
                               ? 'Delivery Failed'
-                              : 'Not Sent Yet'}
+                              : 'Open in WA CRM Inbox'}
                       </div>
                     </div>
 
                     {journey.phone_number && (
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation();
                           const d10 = String(journey.phone_number || '').replace(/\D/g, '').slice(-10);
                           onClose();
-                          setActiveModule('wati');
-                          syncBrowserUrl(buildPathForModule('wati', 'inbox'), {
-                            title: 'LeadPulse · WhatsApp Inbox',
+                          setActiveModule('wa-crm');
+                          syncBrowserUrl(buildPathForModule('wa-crm'), {
+                            title: 'LeadPulse · WA CRM & Inbox',
                             query: d10 ? { phone: d10 } : undefined,
                           });
+                          if (typeof window !== 'undefined') {
+                            window.dispatchEvent(new PopStateEvent('popstate'));
+                          }
                         }}
-                        title="Open this customer chat inside WhatsApp Inbox"
+                        title="Open this customer chat inside AI WhatsApp Mate (CRM & Team Inbox)"
                         className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs transition-colors"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />

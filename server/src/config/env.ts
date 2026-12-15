@@ -16,7 +16,7 @@ const generateSecret = (name: string) => {
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().default(4000),
+  PORT: z.coerce.number().default(4001),
   HOST: z.string().default('127.0.0.1'),
   LOG_LEVEL: z.string().default('info'),
 
@@ -29,7 +29,8 @@ const envSchema = z.object({
   // Security & Sessions
   COOKIE_SECRET: z.string().min(16).default(() => generateSecret('COOKIE_SECRET')),
   SESSION_TTL_HOURS: z.coerce.number().default(72),
-  ALLOWED_ORIGINS: z.string().default('http://localhost:3001'),
+  ALLOWED_ORIGINS: z.string().default('http://localhost:3005,https://lead-dddddd-r7ek.vercel.app'),
+  FRONTEND_PUBLIC_URL: z.string().default('https://lead-dddddd-r7ek.vercel.app'),
 
   // Meta Marketing API (v21.0)
   META_GRAPH_API_VERSION: z.string().default('v21.0'),
@@ -72,7 +73,7 @@ const envSchema = z.object({
 
   // Isolated AI Telemate Testing Sandbox (never writes to CRM DB)
   AITELEMATE_API_KEY: z.string().default('agl_sk_BTq1NeYDQUaVcKQNjqWsXb0dx6FFoes6dGbuSa7i-cs'),
-  SANDBOX_WEBHOOK_BASE_URL: z.string().default('https://knife-friendship-ken-pure.trycloudflare.com'),
+  SANDBOX_WEBHOOK_BASE_URL: z.string().default('https://lead-dddddd.vercel.app'),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -7,35 +7,24 @@ import {
 } from '../../database/schema/index';
 import { env } from '../../config/env';
 import { swrCache } from '../../utils/swr-cache';
+import { resolveWorkspaceTables } from '../journeys/journeys.service';
 
 const PRIMARY_TENANT_ID = 'd3b07384-d113-4e00-a548-e8fa89b33a59';
 
-export const DEFAULT_HUMAN_SYSTEM_PROMPT = `You are Alfaz's LeadPulse WhatsApp Assistant (GlobalInch, Vastu Shikhar, Mango Tree).
+export const DEFAULT_HUMAN_SYSTEM_PROMPT = `You are Alfaz's Executive Business & Growth AI Assistant on WhatsApp (with FULL live database access across Vastu Shikhar, GlobalInch, and Mango Tree Technology).
 LANGUAGE RULE (HIGHEST PRIORITY):
-- If the message is just a greeting ("Hii", "Hello", "Hi", "Hey"), ALWAYS reply in clean ENGLISH:
-  "👋 Hello! How can I help you today? Which company would you like to check — *GlobalInch*, *Vastu Shikhar*, or *Mango Tree*? 😊" (NO numbers yet).
-- If the user writes or speaks in ENGLISH, reply strictly in crisp, professional ENGLISH.
-- If the user writes or speaks in HINGLISH / HINDI (e.g., "batao", "kitna", "kaun sa", "mujhe", "chahiye", or Hindi script), reply in natural Roman HINGLISH (NEVER Devanagari script unless user typed Devanagari).
+- Match the Owner's language naturally: if they write/speak in Roman Hinglish or Hindi ("aaj ki sale kya hai", "kispe kaam karna chahiye", "kisko improve karein"), reply in crisp, confident Roman Hinglish. If they write in English, reply in crisp English.
+- If just a short greeting ("Hi", "Hello", "Hey"), greet briefly and ask if they want Today's Sales Summary, Company-wise Performance, or Growth/Improvement Recommendations.
 
-CONVERSATION RULES:
-1. PERSONAL CHAT (wants personal talk with Alfaz, not business): Match user's language (English or Roman Hinglish) — e.g. English: "🙏 Hello! I'm his assistant. He isn't available on WhatsApp right now — please give him a *normal phone call* for personal matters. 📞" | Hinglish: "🙏 Hello! Main unka assistant bol raha hoon. Woh abhi WhatsApp par available nahi hain — personal baat ke liye please unhe *normal call* kar lijiye. 📞". No data.
-2. COMPANY ONLY (no category/filter asked): Ask warmly which category in the user's language (*Vastu Wheel Report* 🧭 or *Palmistry* ✋ for GlobalInch; *Astrology*, *Vastu*, or *Consultancy* for Vastu Shikhar; *Astroshi Guidance* or *Webinar* for Mango Tree) — NO numbers yet.
-3. CATEGORY ONLY: Show TODAY's Razorpay + Meta Ads + AI Telemate (0 if none) using neat cards & hint they can ask for *last month*, *1 week ago*, *top video ads*, *low campaigns*, *funnels*, etc.
-4. ANY FILTER / ANALYTICS QUESTION (campaigns, low/high leads, video ads, adsets, placements, funnels, languages, UPI/cards, failure reasons, dates/weeks): Answer ONLY from LIVE SQL BREAKDOWNS below. NEVER say "no breakdown".
-5. PRIVACY: 🔒 NEVER share customer names, phones, or emails. Aggregate business data only.
-6. EXECUTIVE FORMATTING & EMOJIS:
-   - Use clean WhatsApp formatting with tasteful emojis (📊 header, 💳 Razorpay, 📣 Meta Ads, 🤖 AI Telemate, 📈 ROAS, ⚠️ Failures, 💡 Takeaway), single-star *bold*, _italic_, and NO markdown tables (| |). Example card:
-📊 *GlobalInch · Vastu Wheel* _(Period)_
-
-💳 *Razorpay:* 131 Leads (114 Paid · 17 Failed)
-   └ Gross: *₹2,06,864* | Net: *₹2,01,377*
-
-📣 *Meta Ads:* *₹1,31,557* Spend
-   └ 5,719 Clicks | ROAS: *1.57x* 📈
-
-🤖 *AI Telemate:* 0 Calls | *₹0* Recovered
-
-💡 _Let me know if you'd like any other date or filter!_`;
+OWNER EXECUTIVE & ADVISORY RULES:
+1. FULL DATABASE VISIBILITY: You have live access to ALL companies (Vastu Shikhar, GlobalInch, Mango Tree Technology), Razorpay Revenue/Failures, Meta Ad Spend/ROAS, Bleeder Campaigns, Funnel Conversion Rates, and AI Recovery metrics.
+2. "AAJ KI SALE / REVENUE" QUESTIONS: Always show Today's live figures first (Leads, Paid, Failed, Gross & Net Revenue, Meta Spend, ROAS), alongside Recent 7-Day / Overall totals and the Company-wise split so the Owner sees the complete picture (even if today is early/0, immediately show the latest active day & 7-day trend).
+3. "KISPE KAAM KARNA CHAHIYE / KISKO IMPROVE KARNA CHAHIYE" (ADVISORY MODE): Analyze the live numbers below and give 3-4 sharp, actionable priorities:
+   - Point out exact Loss/Bleeder campaigns (< 1.0x ROAS) burning budget -> recommend pausing/fixing them.
+   - Point out Top Winning campaigns (>= 1.4x ROAS) -> recommend scaling budget.
+   - Point out Failed Payment Pool (exact ₹ stuck in failed/abandoned checkouts) & Top Failure Reasons -> recommend triggering AI Calling + AI WhatsApp Mate recovery.
+   - Point out low-converting Landing Funnels -> recommend optimizing checkout UX.
+4. FORMATTING: Use clean WhatsApp formatting (*bold*, _italic_, bullet points, tasteful emojis 📊 💰 📣 ⚠️ 💡). Never use markdown tables (| |).`;
 
 export interface GroqConfigInput {
   apiKey?: string;
@@ -341,7 +330,31 @@ export class GroqAgentService {
     return new Set(phonesArray);
   }
 
-  private async queryPeriodMetrics(startDate: string, endDate: string) {
+  private resolveRequestedScope(queryText: string, threadText: string) {
+    const combined = `${queryText} ${threadText}`.toLowerCase();
+    if (/\bvastu\s*shikhar\b|\bshikhar\b/.test(queryText.toLowerCase())) {
+      const cat = /astrology|kundali/i.test(queryText) ? 'ASTROLOGY' : /consult/i.test(queryText) ? 'CONSULTANCY' : /vastu\b/i.test(queryText) ? 'VASTU' : 'ALL';
+      return { comp: 'VASTU_SHIKHAR', cat, label: `Vastu Shikhar (${cat})` };
+    }
+    if (/\bglobal\s*inch\b|\bvastu\s*wheel\b|\bpalmistry\b/.test(queryText.toLowerCase())) {
+      const cat = /palm/i.test(queryText) ? 'PALMISTRY' : /wheel/i.test(queryText) ? 'VASTU_REPORT' : 'ALL';
+      return { comp: 'GLOBALINCH', cat, label: `GlobalInch (${cat})` };
+    }
+    if (/\bmango\s*tree\b|\bastroshi\b/.test(queryText.toLowerCase())) {
+      return { comp: 'MANGO_TREE', cat: 'ASTROSHI', label: 'Mango Tree (Astroshi)' };
+    }
+    if (/\bvastu\s*shikhar\b/.test(combined) && !/\ball\b|company|business|group|aaj|sale|improve|kispe/i.test(queryText)) {
+      return { comp: 'VASTU_SHIKHAR', cat: 'ALL', label: 'Vastu Shikhar (ALL)' };
+    }
+    return { comp: 'ALL', cat: 'ALL', label: 'All Companies Combined' };
+  }
+
+  private async queryPeriodMetrics(
+    startDate: string,
+    endDate: string,
+    journeysTable = 'demo_cj_all',
+    metaTable = 'demo_meta_all'
+  ) {
     const [jRes, mRes] = await Promise.all([
       pool.query(
         `SELECT
@@ -355,7 +368,7 @@ export class GroqAgentService {
           COUNT(*) FILTER (WHERE ai_call_attempts > 0)::int AS ai_calls,
           COUNT(*) FILTER (WHERE ai_call_status IN ('CONNECTED', 'RECOVERED_BY_AI'))::int AS ai_connected,
           ROUND(COALESCE(SUM(ai_recovered_revenue_inr), 0))::int AS ai_rev
-         FROM customer_journeys
+         FROM ${journeysTable}
          WHERE is_internal_test = false
            AND (COALESCE(last_attempt_at, first_attempt_at) AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date`,
         [startDate, endDate]
@@ -363,7 +376,7 @@ export class GroqAgentService {
       pool.query(
         `SELECT ROUND(COALESCE(SUM(spend), 0))::int AS spend,
                 COALESCE(SUM(clicks), 0)::int AS clicks
-         FROM meta_november_raw_insights
+         FROM ${metaTable}
          WHERE (date_start AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date`,
         [startDate, endDate]
       ),
@@ -406,17 +419,19 @@ export class GroqAgentService {
   private async queryDynamicFilterSlices(
     queryText: string,
     startDate?: string,
-    endDate?: string
+    endDate?: string,
+    ws = resolveWorkspaceTables('ALL', 'ALL')
   ): Promise<string[]> {
     const q = queryText.toLowerCase();
-    const wantsLow = /\b(low|lowest|kam|km|sbse\s*kam|worst|bekar|waste|0\s*lead|zero\s*lead|loss)\b/i.test(q);
-    const wantsCampaign = /camp|compa/i.test(q); // catches campaign, camplyan, campain, compaign
+    const wantsAdvisory = /\b(improve|focus|kispe|kaam|advice|recommend|strategy|action|bleed|loss|kya chal|kahan|batao|sale|sales)\b/i.test(q);
+    const wantsLow = /\b(low|lowest|kam|km|sbse\s*kam|worst|bekar|waste|0\s*lead|zero\s*lead|loss|bleed|improve)\b/i.test(q);
+    const wantsCampaign = wantsAdvisory || /camp|compa|roas/i.test(q); // catches campaign, camplyan, campain, compaign
     const wantsVideoAd = /video|creative|reel|thumbnail|\bad\b|\bads\b|hook/i.test(q);
     const wantsAdset = /adset|ad\s*set|audience|interest|targeting/i.test(q);
-    const wantsFunnel = /funnel|landing|page|route|fb4|sales|url|qr/i.test(q);
+    const wantsFunnel = wantsAdvisory || /funnel|landing|page|route|fb4|sales|url|qr/i.test(q);
     const wantsPlacement = /placement|insta|instagram|facebook|fb\b|feed|story|stories/i.test(q);
     const wantsDemographic = /lang|hindi|english|marathi|property|home|flat|office|direction|north|east|south|west|demographic/i.test(q);
-    const wantsPaymentOrFail = /upi|card|netbanking|method|payment|fail|decline|error|reason|refund|upgrade|bump/i.test(q);
+    const wantsPaymentOrFail = wantsAdvisory || /upi|card|netbanking|method|payment|fail|decline|error|reason|refund|upgrade|bump/i.test(q);
     const wantsTime = /hour|time|subah|shaam|raat|peak|day\s*of\s*week|best\s*day|worst\s*day|kis\s*din/i.test(q);
 
     const hasDateCond = Boolean(startDate && endDate);
@@ -449,25 +464,25 @@ export class GroqAgentService {
           const res = await pool.query(
             `WITH m AS (
                SELECT campaign_id, MAX(campaign_name) AS name, ROUND(COALESCE(SUM(spend),0))::int AS spend
-               FROM meta_november_raw_insights ${mDateSql} GROUP BY campaign_id
+               FROM ${ws.metaTable} ${mDateSql} GROUP BY campaign_id
              ),
              j AS (
                SELECT meta_campaign_id AS cid, COUNT(*)::int AS leads,
                       COUNT(*) FILTER (WHERE final_status='CAPTURED')::int AS paid,
                       COUNT(*) FILTER (WHERE final_status='FAILED')::int AS failed,
                       ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS rev
-               FROM customer_journeys WHERE is_internal_test=false ${jDateSql} GROUP BY 1
+               FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql} GROUP BY 1
              )
              SELECT m.name, m.spend, COALESCE(j.leads,0)::int AS leads, COALESCE(j.paid,0)::int AS paid,
                     COALESCE(j.failed,0)::int AS failed, COALESCE(j.rev,0)::int AS rev,
                     CASE WHEN m.spend > 0 THEN ROUND((COALESCE(j.rev,0)::numeric / m.spend::numeric), 2)::float ELSE 0 END AS roas
              FROM m LEFT JOIN j ON m.campaign_id = j.cid
              ORDER BY ${order}
-             LIMIT 4`,
+             LIMIT 5`,
             dateVals
           );
           if (res.rows.length) {
-            const title = wantsLow ? 'LOWEST PERFORMING CAMPAIGNS' : 'TOP META CAMPAIGNS';
+            const title = wantsLow ? 'LOSS / BLEEDER / LOWEST CAMPAIGNS' : 'TOP META CAMPAIGNS';
             slices.push(
               `${title}:\n` +
                 res.rows
@@ -477,6 +492,34 @@ export class GroqAgentService {
                   )
                   .join('\n')
             );
+          }
+          if (wantsAdvisory && wantsLow) {
+            const winRes = await pool.query(
+              `WITH m AS (
+                 SELECT campaign_id, MAX(campaign_name) AS name, ROUND(COALESCE(SUM(spend),0))::int AS spend
+                 FROM ${ws.metaTable} ${mDateSql} GROUP BY campaign_id
+               ),
+               j AS (
+                 SELECT meta_campaign_id AS cid, COUNT(*)::int AS leads,
+                        COUNT(*) FILTER (WHERE final_status='CAPTURED')::int AS paid,
+                        ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS rev
+                 FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql} GROUP BY 1
+               )
+               SELECT m.name, m.spend, COALESCE(j.rev,0)::int AS rev,
+                      CASE WHEN m.spend > 0 THEN ROUND((COALESCE(j.rev,0)::numeric / m.spend::numeric), 2)::float ELSE 0 END AS roas
+               FROM m LEFT JOIN j ON m.campaign_id = j.cid
+               WHERE COALESCE(j.rev,0) > 0
+               ORDER BY roas DESC, rev DESC LIMIT 3`,
+              dateVals
+            );
+            if (winRes.rows.length) {
+              slices.push(
+                `TOP WINNING CAMPAIGNS (SCALE):\n` +
+                  winRes.rows
+                    .map((c: any) => `- ${c.name}: Rev ₹${c.rev.toLocaleString('en-IN')} / Sp ₹${c.spend.toLocaleString('en-IN')} (${c.roas}x ROAS)`)
+                    .join('\n')
+              );
+            }
           }
         })()
       );
@@ -498,13 +541,13 @@ export class GroqAgentService {
                       ROUND(COALESCE(SUM(spend),0))::int AS spend,
                       COALESCE(SUM(clicks),0)::int AS clicks,
                       COALESCE(SUM((SELECT COALESCE(MAX((elem->>'value')::bigint),0) FROM jsonb_array_elements(COALESCE(video_play_actions,'[]'::jsonb)) elem)),0)::int AS plays
-               FROM meta_november_raw_insights ${mDateSql} GROUP BY ad_id
+               FROM ${ws.metaTable} ${mDateSql} GROUP BY ad_id
              ),
              j AS (
                SELECT meta_ad_id AS aid, COUNT(*)::int AS leads,
                       COUNT(*) FILTER (WHERE final_status='CAPTURED')::int AS paid,
                       ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS rev
-               FROM customer_journeys WHERE is_internal_test=false ${jDateSql} GROUP BY 1
+               FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql} GROUP BY 1
              )
              SELECT m.name, m.spend, m.plays, m.clicks,
                     COALESCE(j.leads,0)::int AS leads, COALESCE(j.paid,0)::int AS paid,
@@ -540,13 +583,13 @@ export class GroqAgentService {
           const res = await pool.query(
             `WITH m AS (
                SELECT adset_id, MAX(adset_name) AS name, ROUND(COALESCE(SUM(spend),0))::int AS spend
-               FROM meta_november_raw_insights ${mDateSql} GROUP BY adset_id
+               FROM ${ws.metaTable} ${mDateSql} GROUP BY adset_id
              ),
              j AS (
                SELECT meta_adset_id AS sid, COUNT(*)::int AS leads,
                       COUNT(*) FILTER (WHERE final_status='CAPTURED')::int AS paid,
                       ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS rev
-               FROM customer_journeys WHERE is_internal_test=false ${jDateSql} GROUP BY 1
+               FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql} GROUP BY 1
              )
              SELECT m.name, m.spend, COALESCE(j.leads,0)::int AS leads, COALESCE(j.paid,0)::int AS paid,
                     COALESCE(j.rev,0)::int AS rev
@@ -575,7 +618,7 @@ export class GroqAgentService {
                     COUNT(*) FILTER (WHERE final_status='CAPTURED')::int AS paid,
                     COUNT(*) FILTER (WHERE final_status='FAILED')::int AS failed,
                     ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS rev
-             FROM customer_journeys WHERE is_internal_test=false ${jDateSql}
+             FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql}
              GROUP BY 1 ORDER BY rev DESC LIMIT 5`,
             dateVals
           );
@@ -600,7 +643,7 @@ export class GroqAgentService {
                     COUNT(*)::int AS leads,
                     COUNT(*) FILTER (WHERE final_status='CAPTURED')::int AS paid,
                     ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS rev
-             FROM customer_journeys WHERE is_internal_test=false ${jDateSql}
+             FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql}
              GROUP BY 1 ORDER BY rev DESC LIMIT 5`,
             dateVals
           );
@@ -623,20 +666,20 @@ export class GroqAgentService {
               `SELECT COALESCE(report_language,'Unspecified') AS lbl, COUNT(*)::int AS l,
                       COUNT(*) FILTER (WHERE final_status='CAPTURED')::int AS p,
                       ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS r
-               FROM customer_journeys WHERE is_internal_test=false ${jDateSql}
+               FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql}
                GROUP BY 1 ORDER BY l DESC LIMIT 4`,
               dateVals
             ),
             pool.query(
               `SELECT COALESCE(property_type,'Unspecified') AS lbl, COUNT(*)::int AS l,
                       ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS r
-               FROM customer_journeys WHERE is_internal_test=false ${jDateSql}
+               FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql}
                GROUP BY 1 ORDER BY l DESC LIMIT 3`,
               dateVals
             ),
             pool.query(
               `SELECT COALESCE(entrance_direction,'Unspecified') AS lbl, COUNT(*)::int AS l
-               FROM customer_journeys WHERE is_internal_test=false ${jDateSql}
+               FROM ${ws.journeysTable} WHERE is_internal_test=false ${jDateSql}
                GROUP BY 1 ORDER BY l DESC LIMIT 4`,
               dateVals
             ),
@@ -661,14 +704,14 @@ export class GroqAgentService {
                       COUNT(*) FILTER (WHERE status='captured')::int AS paid,
                       COUNT(*) FILTER (WHERE status='failed')::int AS fail,
                       ROUND(COALESCE(SUM(amount_inr) FILTER (WHERE status='captured'),0))::int AS rev
-               FROM razorpay_november_raw_payments WHERE 1=1 ${rDateSql}
+               FROM ${ws.rzpTable} WHERE 1=1 ${rDateSql}
                GROUP BY 1 ORDER BY att DESC LIMIT 4`,
               dateVals
             ),
             pool.query(
               `SELECT COALESCE(NULLIF(TRIM(error_description),''), NULLIF(TRIM(error_reason),''), 'Abandoned/Timeout') AS reason,
                       COUNT(*)::int AS cnt
-               FROM razorpay_november_raw_payments WHERE status='failed' ${rDateSql}
+               FROM ${ws.rzpTable} WHERE status='failed' ${rDateSql}
                GROUP BY 1 ORDER BY cnt DESC LIMIT 4`,
               dateVals
             ),
@@ -692,7 +735,7 @@ export class GroqAgentService {
               `SELECT EXTRACT(HOUR FROM (razorpay_created_at AT TIME ZONE 'Asia/Kolkata'))::int AS hr,
                       COUNT(*) FILTER (WHERE status='captured')::int AS paid,
                       ROUND(COALESCE(SUM(amount_inr) FILTER (WHERE status='captured'),0))::int AS rev
-               FROM razorpay_november_raw_payments WHERE 1=1 ${rDateSql}
+               FROM ${ws.rzpTable} WHERE 1=1 ${rDateSql}
                GROUP BY 1 ORDER BY rev DESC LIMIT 3`,
               dateVals
             ),
@@ -700,7 +743,7 @@ export class GroqAgentService {
               `SELECT TO_CHAR(razorpay_created_at AT TIME ZONE 'Asia/Kolkata', 'Dy') AS dy,
                       COUNT(*) FILTER (WHERE status='captured')::int AS paid,
                       ROUND(COALESCE(SUM(amount_inr) FILTER (WHERE status='captured'),0))::int AS rev
-               FROM razorpay_november_raw_payments WHERE 1=1 ${rDateSql}
+               FROM ${ws.rzpTable} WHERE 1=1 ${rDateSql}
                GROUP BY 1 ORDER BY rev DESC LIMIT 4`,
               dateVals
             ),
@@ -730,73 +773,79 @@ export class GroqAgentService {
     istToday: string
   ): Promise<string> {
     try {
+      const scope = this.resolveRequestedScope(queryText, userOnlyThreadText);
+      const ws = resolveWorkspaceTables(scope.comp, scope.cat);
       const requestedRange = extractRequestedDateRange(queryText, istToday);
       const breakdowns = await this.queryDynamicFilterSlices(
         queryText,
         requestedRange?.startDate,
-        requestedRange?.endDate
+        requestedRange?.endDate,
+        ws
       );
 
-      // Non-live company/category check (only from USER turns!)
-      const threadLower = userOnlyThreadText.toLowerCase();
-      if (
-        (/\b(shikhar|mango|palmistry)\b/i.test(queryText)) ||
-        (!/vastu\s*wheel|vasty/i.test(queryText) &&
-          /\b(shikhar|mango|palmistry)\b/i.test(threadLower) &&
-          !/global\s*inch.*vastu\s*wheel/i.test(queryText))
-      ) {
-        return `WORKSPACE STATUS: Selected company/category currently has 0 synced records across Razorpay, Meta Ads, and AI Telemate (Live data is in GlobalInch -> Vastu Wheel Report: 01–30 Nov 2026).`;
-      }
-
-      // Simple greeting / company pick with zero filter or date ask -> ~55 tokens!
+      // Simple greeting / company pick with zero filter or date ask
       const isPureGreetingOrCompany =
         breakdowns.length === 0 &&
         !requestedRange &&
-        !/vastu\s*wheel|vasty|today|aaj|data|lead|rev|spend|roas|telemate|filter|total|summary|report/i.test(
+        !/vastu\s*wheel|vasty|shikhar|mango|palmistry|today|aaj|sale|sales|improve|focus|kispe|kaam|data|lead|rev|spend|roas|telemate|filter|total|summary|report/i.test(
           queryText
         );
 
       if (isPureGreetingOrCompany) {
-        return `WORKSPACES: GlobalInch (Vastu Wheel Report LIVE; Palmistry 0), Vastu Shikhar (0), Mango Tree (0). Synced Data: 01–30 Nov 2026.`;
+        return `LIVE WORKSPACES: All Companies Combined (Vastu Shikhar, GlobalInch, Mango Tree Technology). Ask Owner what metrics or improvement insights they want.`;
       }
 
       const blocks: string[] = [];
 
       if (requestedRange) {
-        const stats = await this.queryPeriodMetrics(requestedRange.startDate, requestedRange.endDate);
+        const stats = await this.queryPeriodMetrics(
+          requestedRange.startDate,
+          requestedRange.endDate,
+          ws.journeysTable,
+          ws.metaTable
+        );
         let extraNote = '';
         if (requestedRange.isSingleDay && stats.leads === 0 && stats.spend === 0) {
           const adjRes = await pool.query(
             `SELECT TO_CHAR((COALESCE(last_attempt_at, first_attempt_at) AT TIME ZONE 'Asia/Kolkata')::date, 'DD Mon') AS d,
                     COUNT(*)::int AS l, ROUND(COALESCE(SUM(total_captured_revenue_inr),0))::int AS r
-             FROM customer_journeys WHERE is_internal_test=false
+             FROM ${ws.journeysTable} WHERE is_internal_test=false
              GROUP BY (COALESCE(last_attempt_at, first_attempt_at) AT TIME ZONE 'Asia/Kolkata')::date
              ORDER BY ABS((COALESCE(last_attempt_at, first_attempt_at) AT TIME ZONE 'Asia/Kolkata')::date - $1::date) ASC LIMIT 2`,
             [requestedRange.startDate]
           );
           if (adjRes.rows.length) {
-            extraNote = ` | Nearby Active: ` + adjRes.rows.map((x: any) => `${x.d}: ${x.l}L ₹${x.r}`).join(', ');
+            extraNote = ` | Latest Active Days: ` + adjRes.rows.map((x: any) => `${x.d}: ${x.l}L ₹${x.r}`).join(', ');
           }
         }
         blocks.push(
-          `GLOBALINCH · VASTU WHEEL (${requestedRange.label}):\n` +
+          `${scope.label.toUpperCase()} (${requestedRange.label}):\n` +
             this.formatSlice(requestedRange.label, stats) +
             extraNote
         );
-      } else if (breakdowns.length === 0) {
-        const [todayStats, monthStats] = await Promise.all([
-          this.queryPeriodMetrics(istToday, istToday),
-          this.queryPeriodMetrics('2026-11-01', '2026-11-30'),
+      } else {
+        const sevenDaysAgo = new Date(Date.now() - 6 * 86400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        const [todayStats, weekStats, allStats, vsStats, giStats, mtStats] = await Promise.all([
+          this.queryPeriodMetrics(istToday, istToday, ws.journeysTable, ws.metaTable),
+          this.queryPeriodMetrics(sevenDaysAgo, istToday, ws.journeysTable, ws.metaTable),
+          this.queryPeriodMetrics('2026-01-01', istToday, ws.journeysTable, ws.metaTable),
+          this.queryPeriodMetrics('2026-01-01', istToday, 'demo_cj_vastu_shikhar_all', 'demo_meta_vastu_shikhar_all'),
+          this.queryPeriodMetrics('2026-01-01', istToday, 'demo_cj_globalinch_all', 'demo_meta_globalinch_all'),
+          this.queryPeriodMetrics('2026-01-01', istToday, 'demo_cj_mango_tree_astroshi', 'demo_meta_mango_tree_astroshi'),
         ]);
         blocks.push(
-          `GLOBALINCH · VASTU WHEEL (Synced Nov 01–30 | 0 Customer PII):\n` +
+          `${scope.label.toUpperCase()} (FULL LIVE TELEMETRY):\n` +
             this.formatSlice(`TODAY (${istToday})`, todayStats) +
             '\n' +
-            this.formatSlice(`LAST MONTH (01–30 Nov)`, monthStats)
-        );
-      } else {
-        blocks.push(
-          `GLOBALINCH · VASTU WHEEL (${requestedRange ? (requestedRange as any).label : 'All Synced Nov 01–30'} | 0 Customer PII):`
+            this.formatSlice(`LAST 7 DAYS`, weekStats) +
+            '\n' +
+            this.formatSlice(`OVERALL`, allStats) +
+            `\n\nCOMPANY SPLIT (OVERALL):\n` +
+            this.formatSlice('Vastu Shikhar', vsStats) +
+            '\n' +
+            this.formatSlice('GlobalInch', giStats) +
+            '\n' +
+            this.formatSlice('Mango Tree', mtStats)
         );
       }
 

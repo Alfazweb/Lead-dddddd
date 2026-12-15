@@ -535,10 +535,10 @@ export const WatiView: React.FC = () => {
           <div className="lg:col-span-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-5">
             <div>
               <h3 className="text-base font-bold text-[#0f172a]">
-                Scan QR to Link Official / Recovery WhatsApp
+                Scan QR to Link Owner Executive WhatsApp (Full DB &amp; Advisory AI)
               </h3>
               <p className="text-xs text-[#64748b] mt-1">
-                Open WhatsApp on your phone → Settings → Linked Devices → Link a Device, and scan the QR code below.
+                Link the Owner/Executive WhatsApp here. Message this number to ask about today&apos;s sales, revenue, ROAS, bleeder campaigns, or what to improve across all companies.
               </p>
             </div>
 
@@ -793,7 +793,7 @@ export const WatiView: React.FC = () => {
                 onChange={(e) => setGroqIncludeTelemetry(e.target.checked)}
                 className="rounded border-slate-300 text-[#6d28d9]"
               />
-              Inject live GlobalInch · VastuWheel Revenue, Meta Spend, ROAS &amp; Failed Pool into Groq context
+              Inject FULL live database telemetry (All Companies Sales, Meta Spend, ROAS, Bleeder Campaigns &amp; Growth Advisory) into Owner Groq context
             </label>
 
             <div>

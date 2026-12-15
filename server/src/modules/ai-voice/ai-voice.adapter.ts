@@ -775,13 +775,60 @@ export class AiTelemateProviderAdapter implements AiVoiceProviderAdapter {
       }
     }
 
-    // Optional live agent prompt sync if user customized prompt before launching
-    if (input.customPrompt?.trim() && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(input.agentId)) {
-      await this.saveAgent(creds, {
-        id: input.agentId,
-        name: '__KEEP_NAME__',
-        prompt: input.customPrompt.trim(),
-      }).catch(() => null);
+    // Dynamically sync AiTeleMate agent startCall/globalNode script (exact brand, product, ₹ price, No-Payment vs Failed-Payment) before dialing
+    const meta = (input.contacts?.[0]?.metadata || {}) as Record<string, any>;
+    const hasMetaScript = Boolean(meta.product_plan || meta.amount_inr || input.customPrompt?.trim());
+    if (hasMetaScript && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(input.agentId)) {
+      const detail = await this.getAgentDetail(creds, input.agentId).catch(() => null);
+      if (detail && Array.isArray(detail.nodes) && detail.nodes.length > 0) {
+        const custName = String(input.contacts?.[0]?.name || '{{customer_name}}').trim() || '{{customer_name}}';
+        const brand = String(meta.brand_name || 'GlobalInch AI Palmistry');
+        const product = String(meta.product_plan || 'AI Palm Reading & Destiny Blueprint');
+        const price = Number(meta.amount_inr || 999);
+        const isNoPay = Boolean(meta.is_no_payment);
+        const greetingLine = isNoPay
+          ? `Namaste ${custName} ji, main Rahul bol raha hu ${brand} se. Aapne abhi ₹${price} ki ${product} report ke liye details fill ki thi — kya main aapko report complete karne ke liye WhatsApp par payment link bhej du?`
+          : `Namaste ${custName} ji, main Rahul bol raha hu ${brand} se. Aapki ₹${price} ki ${product} ki payment fail ho gayi hai — kya aap payment dobara complete karna chahte hain?`;
+        const startPrompt = `Greet politely in concise male Hindi/Hinglish: "${greetingLine}" Wait for reply.`;
+        const globalRulePrompt = `Tum Rahul ho — ${brand} ke male support advisor (Product: ${product}, Price: ₹${price}). Voice male hai, isliye hamesha male grammar use karo ("bol raha hu", "bhej raha hu"). Sirf ${product} aur exact price ₹${price} ki hi baat karo (kabhi ₹1,499 ya kisi aur product ka naam mat lo jab tak price ₹${price} na ho). Overfriendly ya lambi baatein mat karo — bilkul seedhi, respectful aur kaam ki baat 1-2 short sentences mein bolo. NEVER claim "link bhej diya hai" BEFORE calling send_live_payment_link_whatsapp_v3 and receiving delivered: true.${input.customPrompt?.trim() ? `\n\nContext Note: ${input.customPrompt.trim()}` : ''}`;
+
+        const patchedNodes = detail.nodes.map((n: any) => {
+          if (n.type === 'startCall' || n.id === 'startCall' || n.data?.is_start) {
+            return {
+              ...n,
+              data: {
+                ...(n.data || {}),
+                greeting_type: 'custom',
+                greeting: greetingLine,
+                prompt: startPrompt,
+              },
+            };
+          }
+          if (n.type === 'globalNode' || n.id === 'globalNode') {
+            return {
+              ...n,
+              data: {
+                ...(n.data || {}),
+                prompt: globalRulePrompt,
+              },
+            };
+          }
+          return n;
+        });
+
+        await this.saveAgent(creds, {
+          id: input.agentId,
+          name: '__KEEP_NAME__',
+          prompt: startPrompt,
+          activityDescription: startPrompt,
+          globalPrompt: globalRulePrompt,
+          greeting: greetingLine,
+          greetingType: 'custom',
+          workflowNodes: patchedNodes,
+          workflowEdges: detail.edges || [],
+          publishNow: true,
+        }).catch(() => null);
+      }
     }
 
     let dispatchedCount = 0;

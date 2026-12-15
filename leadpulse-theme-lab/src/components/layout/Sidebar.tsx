@@ -5,6 +5,7 @@ import {
   LayoutGrid,
   BarChart3,
   Users,
+  UserX,
   UserCheck,
   Building2,
   UserPlus,
@@ -81,6 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       groupIcon: Rocket,
       items: [
         { id: 'leads' as NavigationModule, label: 'Lead Management', icon: Users },
+        { id: 'no-payment-leads' as NavigationModule, label: 'No Payment Lead Management', icon: UserX },
         { id: 'customers' as NavigationModule, label: 'Customer 360 CRM', icon: UserCheck },
         { id: 'accounts' as NavigationModule, label: 'Accounts', icon: Building2 },
         ...(isAdminOrOwner ? [{ id: 'team' as NavigationModule, label: 'Team & Roles', icon: UserPlus }] : []),

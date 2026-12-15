@@ -3,8 +3,9 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { requireAuth } from '../../middleware/auth.middleware';
 import { env } from '../../config/env';
-import { baileysService } from '../whatsapp-baileys/baileys.service';
+import { baileysService, AI_WA_MATE_SESSION_ID } from '../whatsapp-baileys/baileys.service';
 import { getCampaignCallContext, markCampaignWhatsAppSent } from '../ai-voice/ai-voice.service';
+import { pool } from '../../database/client';
 
 const AITELEMATE_BASE_URL = 'https://api.aitelemate.com/api/v1';
 const PRIMARY_TENANT_ID = 'd3b07384-d113-4e00-a548-e8fa89b33a59';
@@ -24,7 +25,7 @@ export interface SandboxWaDispatchState {
 // Pure in-memory isolated sandbox state (zero CRM/PostgreSQL database writes)
 let sandboxPowerEnabled = true;
 let sandboxApiKeyOverride = '';
-let sandboxWebhookBaseUrl = (env.SANDBOX_WEBHOOK_BASE_URL || 'https://player-puts-kijiji-anywhere.trycloudflare.com').trim();
+let sandboxWebhookBaseUrl = (env.SANDBOX_WEBHOOK_BASE_URL || 'https://lead-dddddd.vercel.app').trim();
 const sandboxCallerNumber = '+919429391615';
 const SANDBOX_AGENT_ID = '3d21cfd2-a69b-4390-92e0-b4c540b5e450';
 const SANDBOX_WHATSAPP_TOOL_ID = '7641464f-358e-4e5f-89a9-ed1fb404975d';
@@ -209,11 +210,15 @@ function buildScenarioWhatsAppMessage(opts: {
     );
   }
 
+  const isPalmistry = /palmistry/i.test(link);
+  const brandTitle = isPalmistry ? 'GlobalInch AI Palmistry' : 'GlobalInch · Vastu Wheel Team';
+  const productLabel = isPalmistry ? 'AI Palm Reading & Destiny Blueprint' : 'Vastu Wheel Report';
+
   return (
     `Namaste ${name}! 🙏\n\n` +
-    `Abhi call par hui baat ke according aapki *Vastu Wheel Report* ki payment incomplete/failed reh gayi thi.\n\n` +
+    `Abhi call par hui baat ke according aapki *${productLabel}* ki payment incomplete/pending reh gayi thi.\n\n` +
     `Apna order turant complete karne ke liye is secure Razorpay checkout link par click karein:\n${link}\n\n` +
-    `— GlobalInch · Vastu Wheel Team`
+    `— ${brandTitle}`
   );
 }
 
@@ -225,6 +230,8 @@ async function dispatchSandboxWhatsApp(params: {
   linkUrl?: string;
   customMessage?: string;
   callId?: string;
+  companyCode?: string;
+  categoryCode?: string;
   triggerSource: 'MID_CALL_TOOL' | 'TRANSCRIPT_AUTO' | 'MANUAL_TEST';
 }): Promise<SandboxWaDispatchState> {
   if (!sandboxPowerEnabled) {
@@ -240,11 +247,48 @@ async function dispatchSandboxWhatsApp(params: {
   });
 
   const isSandboxRow = /^test-row-/i.test(String(params.rowId || ''));
-  const sent = await baileysService.sendTextMessage(PRIMARY_TENANT_ID, params.phoneNumber, message, {
+  let targetSessionId = PRIMARY_TENANT_ID;
+  if (!isSandboxRow) {
+    const mateSt = await baileysService.getStatus(AI_WA_MATE_SESSION_ID).catch(() => null);
+    if (mateSt?.isConnected || mateSt?.status === 'CONNECTED') {
+      targetSessionId = AI_WA_MATE_SESSION_ID;
+    }
+  }
+
+  const sent = await baileysService.sendTextMessage(targetSessionId, params.phoneNumber, message, {
     senderType: 'AI_AGENT',
     senderName: isSandboxRow ? 'AI Telemate Sandbox' : 'AI Telemate Voice',
-    rawOnly: isSandboxRow, // Only Testing AI rows skip CRM logs; Campaigns log cleanly into Inbox!
+    rawOnly: isSandboxRow, // Only Testing AI rows skip CRM logs; live calls log cleanly into AI WhatsApp Mate Inbox!
   });
+
+  if (!isSandboxRow) {
+    const comp = String(params.companyCode || 'GLOBALINCH').toUpperCase();
+    const cat = String(params.categoryCode || (/palmistry/i.test(finalLink) ? 'PALMISTRY' : 'VASTU_REPORT')).toUpperCase();
+    const d10 = last10(params.phoneNumber);
+    const autoCampId = `wacamp-call-${comp.toLowerCase()}-${cat.toLowerCase()}`;
+    await pool.query(
+      `INSERT INTO ai_whatsapp_campaigns (id, company_code, category_code, name, goal_type, template_text, whatsapp_link, source_type, total_contacts, sent_contacts, status)
+       VALUES ($1,$2,$3,'Mid-Call AI Link Delivery','PAYMENT_RECOVERY',$4,$5,'COHORT',1,1,'DISPATCHED')
+       ON CONFLICT (id) DO UPDATE SET sent_contacts = ai_whatsapp_campaigns.sent_contacts + 1, total_contacts = ai_whatsapp_campaigns.total_contacts + 1, updated_at = NOW()`,
+      [autoCampId, comp, cat, message, finalLink]
+    ).catch(() => null);
+    await pool.query(
+      `INSERT INTO ai_whatsapp_messages (id, campaign_id, company_code, category_code, phone_number, customer_name, direction, sender, message_text, wa_message_id, link_shared, status)
+       VALUES ($1,$2,$3,$4,$5,$6,'OUTBOUND','AI_BOT',$7,$8,TRUE,'SENT')`,
+      [`wam-${crypto.randomUUID().slice(0, 10)}`, autoCampId, comp, cat, sent.phone, params.customerName || sent.phone, message, sent.messageId || null]
+    ).catch(() => null);
+    await pool.query(
+      `INSERT INTO ai_whatsapp_thread_states (phone_key, company_code, category_code, handoff_mode, stage, updated_at)
+       VALUES ($1,$2,$3,'AI_ACTIVE','LINK_SENT',NOW())
+       ON CONFLICT (phone_key, company_code, category_code) DO UPDATE SET handoff_mode = 'AI_ACTIVE', stage = 'LINK_SENT', updated_at = NOW()`,
+      [d10, comp, cat]
+    ).catch(() => null);
+    await pool.query(
+      `UPDATE no_payment_leads SET ai_recovery_link_sent = TRUE, updated_at = NOW()
+       WHERE phone_10 = $1 AND converted_to_razorpay = FALSE`,
+      [d10]
+    ).catch(() => null);
+  }
 
   const statusLabel: SandboxWaDispatchState['status'] =
     params.scenarioType === 'THANK_YOU_PAID' ? 'THANK YOU SENT' : 'PAYMENT LINK SENT';
@@ -648,14 +692,16 @@ export async function aiTelemateSandboxRoutes(app: FastifyInstance) {
   app.post('/api/v1/ai-telemate-sandbox/mid-call-whatsapp-tool', async (request, reply) => {
     const body = (request.body || {}) as Record<string, any>;
     const callId = String(body.callId || body.call_id || '');
-    const rawPhone = String(
-      body.phoneNumber ||
-        body.recipientPhone ||
-        body.contactPhone ||
-        body.calledPhone ||
-        body.callerPhone ||
-        ''
-    );
+    const rawPhone =
+      [
+        body.phoneNumber,
+        body.recipientPhone,
+        body.contactPhone,
+        body.calledPhone,
+        body.callerPhone,
+      ]
+        .map((v) => String(v || '').trim())
+        .find((v) => v && !v.includes('{{') && last10(v).length >= 10) || '';
 
     const ctx =
       (callId ? sandboxCallContextByCallId.get(callId) : undefined) ||
@@ -721,6 +767,8 @@ export async function aiTelemateSandboxRoutes(app: FastifyInstance) {
         linkUrl,
         customMessage: ctx?.whatsappMessage,
         callId: callId || undefined,
+        companyCode: campCtx?.companyCode,
+        categoryCode: campCtx?.categoryCode,
         triggerSource: 'MID_CALL_TOOL',
       });
       if (!ctx) {

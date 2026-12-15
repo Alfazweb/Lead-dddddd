@@ -401,6 +401,11 @@ export const LeadManagementView: React.FC = () => {
         journeys={journeys}
         visibleColumns={visibleColumns}
         onSelectJourney={handleSelectJourney}
+        onDeleteJourney={async (j) => {
+          if (!j.phone_number) return;
+          await themeLabApi.deleteJourneyByPhone(j.phone_number).catch(() => null);
+          await fetchJourneys();
+        }}
         isLoading={isLoading}
         currentPage={currentPage}
         totalPages={totalPages}

@@ -11,13 +11,9 @@ build/
 coverage/
 *.tsbuildinfo
 
-# Environment variables & secrets (CRITICAL: Never commit real keys)
-.env
-.env.*
-*.env
-*.env.*
-!.env.example
-!*/.env.example
+# Environment variables (explicitly included per user deploy instruction)
+# .env
+# .env.*
 *.pem
 *.key
 *.cert

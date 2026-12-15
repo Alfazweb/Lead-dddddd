@@ -2,6 +2,7 @@ export type NavigationModule =
   | 'dashboard'
   | 'analytics'
   | 'leads'
+  | 'no-payment-leads'
   | 'customers'
   | 'accounts'
   | 'team'

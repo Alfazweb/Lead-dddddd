@@ -3,6 +3,7 @@ import { pool } from '../../database/client';
 import { env } from '../../config/env';
 import { swrCache } from '../../utils/swr-cache';
 import { resolveWorkspaceTables } from '../journeys/journeys.service';
+import { outreachGuardService, normalizePhone10 } from '../ai-whatsapp/outreach-guard.service';
 import {
   AgentFullConfigInput,
   getAdapterForProvider,
@@ -47,6 +48,14 @@ export async function markCampaignWhatsAppSent(rawPhone: string, linkUrl?: strin
          ai_next_action = coalesce(nullif(ai_next_action, ''), $2)
      WHERE right(regexp_replace(coalesce(phone_number,''), '\\D', '', 'g'), 10) = $1`,
     [d10, linkUrl ? `Check payment completion on WhatsApp (${linkUrl})` : 'WhatsApp payment link shared']
+  ).catch(() => null);
+  await pool.query(
+    `UPDATE no_payment_leads
+     SET ai_recovery_link_sent = TRUE,
+         ai_call_outcome = coalesce(nullif(ai_call_outcome, ''), 'WA Link Sent During Call'),
+         updated_at = NOW()
+     WHERE phone_10 = $1 AND converted_to_razorpay = FALSE`,
+    [d10]
   ).catch(() => null);
 }
 
@@ -1109,8 +1118,22 @@ export class AiVoiceService {
       };
     }
 
-    // Explicitly confirmed LAUNCH_NOW inside Campaigns -> register WhatsApp tool context & dial via AiTeleMate REST API
-    for (const c of dedupedContacts) {
+    // Explicitly confirmed LAUNCH_NOW inside Campaigns -> Enforce Outreach Safety Wall first!
+    const guardRes = await outreachGuardService.filterContacts(dedupedContacts, {
+      companyCode: comp,
+      categoryCode: cat,
+      sourceType: input.sourceType,
+    });
+    if (guardRes.allowed.length === 0) {
+      return {
+        ok: false,
+        error: `Blocked by Outreach Wall (${guardRes.blocked.length} protected showcase/historical numbers skipped). Add specific live/test number(s) to Allowed Live Numbers in AI WhatsApp Mate -> WA Accounts.`,
+      };
+    }
+    const allowedContacts = guardRes.allowed;
+
+    // Register WhatsApp tool context & dial ONLY allowed contacts via AiTeleMate REST API
+    for (const c of allowedContacts) {
       const d10 = String(c.phone || '').replace(/\D/g, '').slice(-10);
       if (d10.length >= 10) {
         campaignCallContextByPhone.set(d10, {
@@ -1129,7 +1152,7 @@ export class AiVoiceService {
       phoneNumberId: input.phoneNumberId,
       telephonyConfigId: input.telephonyConfigId,
       customPrompt: input.customPrompt,
-      contacts: dedupedContacts,
+      contacts: allowedContacts,
     });
 
     const callIds: string[] = Array.isArray(result?.campaign?.callIds) ? result.campaign.callIds : [];
@@ -1151,14 +1174,14 @@ export class AiVoiceService {
         input.sourceType,
         input.cohortFilter || null,
         JSON.stringify(input.targetFilters || {}),
-        JSON.stringify(dedupedContacts),
+        JSON.stringify(allowedContacts),
         input.agentId,
         input.agentName || 'Selected Voice Agent',
         input.phoneNumberId || null,
         input.callerNumber || creds.defaultCallerNumber || '+919429391615',
         input.customPrompt || null,
         input.whatsappLink || null,
-        dedupedContacts.length,
+        allowedContacts.length,
         result.dispatchedCount,
         result.failedCount,
         JSON.stringify(callIds),
@@ -1168,8 +1191,10 @@ export class AiVoiceService {
     );
 
     // Tag ONLY the dialed customer journeys in PostgreSQL so AI Dashboard & AI CRM stay in sync
-    if (ENABLE_REAL_JOURNEY_DB_MUTATION && result.dispatchedCount > 0 && seenPhones.size > 0) {
-      const last10Arr = Array.from(seenPhones);
+    const allowedLast10 = allowedContacts
+      .map((c) => String(c.phone || '').replace(/\D/g, '').slice(-10))
+      .filter((d) => d.length >= 10);
+    if (ENABLE_REAL_JOURNEY_DB_MUTATION && result.dispatchedCount > 0 && allowedLast10.length > 0) {
       await pool.query(
         `UPDATE ${ws.journeysTable}
          SET ai_call_status = CASE WHEN ai_call_status = 'RECOVERED_BY_AI' THEN ai_call_status ELSE 'QUEUED' END,
@@ -1177,7 +1202,7 @@ export class AiVoiceService {
              ai_last_called_at = NOW(),
              ai_call_provider = $2
          WHERE right(regexp_replace(coalesce(phone_number,''), '\\D', '', 'g'), 10) = ANY($1::text[])`,
-        [last10Arr, creds.providerId]
+        [allowedLast10, creds.providerId]
       ).catch(() => null);
     }
 
@@ -1189,12 +1214,227 @@ export class AiVoiceService {
       ok: result.dispatchedCount > 0,
       simulated: creds.providerId === 'MOCK_DUMMY',
       localCampaignId: localId,
-      totalContacts: dedupedContacts.length,
+      totalContacts: allowedContacts.length,
+      blockedByWall: guardRes.blocked.length,
       dispatchedCount: result.dispatchedCount,
       failedCount: result.failedCount,
       callIds,
       error: errText || undefined,
     };
+  }
+
+  /**
+   * One-shot auto-call for a newly created live row (or allowed test number).
+   * Respects the Outreach Wall & never calls the same row twice.
+   */
+  async triggerSingleAutoCallForNewRow(input: {
+    phone: string;
+    customerName?: string;
+    amountInr?: number;
+    companyCode?: string;
+    categoryCode?: string;
+    rowTimestamp?: Date | string | null;
+    allowRetry?: boolean;
+    managedByNoPayment?: boolean;
+  }) {
+    await this.ensureTables();
+    const { comp, cat } = this.normalizeScope(input.companyCode, input.categoryCode);
+    const d10 = normalizePhone10(input.phone);
+    if (d10.length < 10) return { ok: false, reason: 'invalid_phone' };
+
+    const verdict = await outreachGuardService.isPhoneAllowed({
+      phone: d10,
+      companyCode: comp,
+      categoryCode: cat,
+      rowTimestamp: input.rowTimestamp || new Date(),
+      sourceType: 'AUTO',
+    });
+    if (!verdict.allowed) {
+      return { ok: false, reason: verdict.reason, blocked: true };
+    }
+
+    const exec = await outreachGuardService.ensureExecutionRecord({
+      phone: d10,
+      companyCode: comp,
+      categoryCode: cat,
+      customerName: input.customerName || 'Customer',
+      amountInr: input.amountInr || 0,
+    });
+    if (exec && (Number(exec.call_attempts || 0) >= 2 || exec.completed_at)) {
+      return { ok: false, skipped: 'max_2_calls_reached' };
+    }
+    if (exec && exec.call_status === 'DISPATCHED' && !input.allowRetry) {
+      return { ok: false, skipped: 'already_called_once' };
+    }
+
+    const guardCfg = await outreachGuardService.getConfig();
+    if (!guardCfg.autoCallNewRows) {
+      await outreachGuardService.markCallDispatched({
+        phone: d10,
+        companyCode: comp,
+        categoryCode: cat,
+        status: 'SKIPPED',
+        error: 'Auto-call disabled in Outreach Wall settings',
+      });
+      return { ok: false, skipped: 'auto_call_disabled' };
+    }
+
+    const creds = await this.resolveCredentials(comp, cat);
+    if (!ENABLE_REAL_VOICE_API || creds.providerId === 'MOCK_DUMMY' || !creds.apiKey) {
+      await outreachGuardService.markCallDispatched({
+        phone: d10,
+        companyCode: comp,
+        categoryCode: cat,
+        status: 'SKIPPED',
+        error: 'Live Voice API not configured — queued for AI WhatsApp Mate',
+      });
+      return { ok: false, skipped: 'voice_api_unconfigured' };
+    }
+
+    const [agents, ovData] = await Promise.all([
+      this.listAgents(comp, cat),
+      this.getCachedRemoteOverview(creds),
+    ]);
+    const catHint = cat === 'PALMISTRY' ? 'palm' : cat === 'ASTROLOGY' ? 'kundali' : cat === 'ASTROSHI' ? 'astroshi' : cat.toLowerCase();
+    const remoteOutbound = agents.find((a: any) => a.source !== 'LOCAL' && String(a.callType || '').toLowerCase() === 'outbound')
+      || agents.find((a: any) => String(a.callType || '').toLowerCase() === 'outbound')
+      || agents[0];
+    const catAgent = agents.find((a: any) => String(a.name || '').toLowerCase().includes(catHint) || String(a.prompt || '').toLowerCase().includes(catHint));
+    const outboundAgent = (catAgent && catAgent.source !== 'LOCAL') ? catAgent : remoteOutbound;
+    const catCustomPrompt =
+      comp === 'GLOBALINCH' && cat === 'PALMISTRY'
+        ? `You are calling on behalf of GlobalInch AI Palmistry regarding their ₹999 AI Palm Reading & Destiny Blueprint (22-page Hast-Rekha PDF report). Speak politely in Hinglish/English, ask if they faced any issue completing their Palmistry order, and NEVER mention Vastu or Vastu Wheel. Offer to send the Palmistry checkout link on WhatsApp if they agree.`
+        : catAgent?.prompt || undefined;
+    if (!outboundAgent?.id) {
+      await outreachGuardService.markCallDispatched({
+        phone: d10,
+        companyCode: comp,
+        categoryCode: cat,
+        status: 'FAILED',
+        error: 'No AI Voice agent configured in this workspace',
+      });
+      return { ok: false, error: 'No AI Voice agent found' };
+    }
+
+    const phoneObj = Array.isArray(ovData.phoneNumbers) ? ovData.phoneNumbers[0] : null;
+    const e164 = `+91${d10}`;
+    const catCheckoutLink =
+      comp === 'GLOBALINCH' && cat === 'PALMISTRY'
+        ? `${(env.FRONTEND_PUBLIC_URL || 'https://lead-dddddd-r7ek.vercel.app').replace(/\/+$/, '')}/palmistry`
+        : comp === 'VASTU_SHIKHAR'
+          ? 'https://vastushikhar.com/checkout'
+          : comp === 'MANGO_TREE'
+            ? 'https://mangotreetech.com/astroshi'
+            : 'https://report.globalinch.com/fb4/checkout';
+    const catBrandName =
+      comp === 'GLOBALINCH' && cat === 'PALMISTRY'
+        ? 'GlobalInch AI Palmistry'
+        : comp === 'VASTU_SHIKHAR'
+          ? `Vastu Shikhar ${cat}`
+          : comp === 'MANGO_TREE'
+            ? 'Astroshi by Mango Tree'
+            : 'GlobalInch Vastu Wheel';
+    const catProductName =
+      comp === 'GLOBALINCH' && cat === 'PALMISTRY'
+        ? 'AI Palm Reading & Destiny Blueprint'
+        : comp === 'VASTU_SHIKHAR'
+          ? `${cat} Consultation / Report`
+          : comp === 'MANGO_TREE'
+            ? 'Astroshi Spiritual Guidance'
+            : '16-Zone Vastu Wheel Report';
+    campaignCallContextByPhone.set(d10, {
+      customerName: input.customerName || 'Customer',
+      whatsappLink: catCheckoutLink,
+      goalType: 'PAYMENT_RECOVERY',
+      companyCode: comp,
+      categoryCode: cat,
+    });
+
+    try {
+      const res = await getAdapterForProvider(creds.providerId).createCampaign(creds, {
+        name: `Live Lead Auto-Call · ${comp} ${cat} · ${d10}`,
+        agentId: outboundAgent.id,
+        phoneNumberId: phoneObj?.id || undefined,
+        telephonyConfigId: phoneObj?.phoneConfigId || undefined,
+        customPrompt: catCustomPrompt,
+        contacts: [
+          {
+            name: input.customerName || 'Customer',
+            phone: e164,
+            metadata: {
+              amount_inr: input.amountInr || 999,
+              company_code: comp,
+              category_code: cat,
+              brand_name: catBrandName,
+              product_plan: catProductName,
+              whatsapp_link: catCheckoutLink,
+              is_no_payment: Boolean(input.managedByNoPayment),
+              goal_type: 'PAYMENT_RECOVERY',
+            },
+          },
+        ],
+      });
+      const callId = Array.isArray(res?.campaign?.callIds) ? res.campaign.callIds[0] || null : null;
+      await outreachGuardService.markCallDispatched({
+        phone: d10,
+        companyCode: comp,
+        categoryCode: cat,
+        callId,
+        status: res.dispatchedCount > 0 ? 'DISPATCHED' : 'FAILED',
+        error: res.errors?.join(' | ') || null,
+      });
+      if (input.managedByNoPayment) {
+        await pool
+          .query(
+            `UPDATE ai_outreach_executions SET wa_status = 'MANAGED_BY_NO_PAYMENT', updated_at = NOW()
+             WHERE phone_key = $1 AND company_code = $2 AND category_code = $3`,
+            [d10, comp, cat]
+          )
+          .catch(() => null);
+      }
+      return { ok: res.dispatchedCount > 0, callId, dispatchedCount: res.dispatchedCount };
+    } catch (err: any) {
+      await outreachGuardService.markCallDispatched({
+        phone: d10,
+        companyCode: comp,
+        categoryCode: cat,
+        status: 'FAILED',
+        error: err?.message || 'Auto-call dispatch error',
+      });
+      return { ok: false, error: err?.message || 'Auto-call dispatch error' };
+    }
+  }
+
+  async checkLatestRemoteCallState(opts: { phone: string; callId?: string | null; companyCode?: string; categoryCode?: string }): Promise<'CONNECTED' | 'NO_ANSWER' | 'PENDING'> {
+    await this.ensureTables();
+    const { comp, cat } = this.normalizeScope(opts.companyCode, opts.categoryCode);
+    const creds = await this.resolveCredentials(comp, cat);
+    const d10 = normalizePhone10(opts.phone);
+    if (!creds.apiKey || creds.providerId === 'MOCK_DUMMY' || d10.length < 10) return 'NO_ANSWER';
+
+    try {
+      const adapter = getAdapterForProvider(creds.providerId);
+      if (opts.callId && adapter.getCallDetail) {
+        const detail = await adapter.getCallDetail(creds, opts.callId).catch(() => null);
+        if (detail) {
+          const st = String(detail.status || '').toLowerCase();
+          const dur = Number(detail.durationSec || 0);
+          if (st === 'success' || st === 'completed' || dur > 8) return 'CONNECTED';
+          if (['failed', 'no_answer', 'busy', 'cancelled', 'unanswered'].includes(st)) return 'NO_ANSWER';
+        }
+      }
+      const calls = await adapter.listCalls(creds, 40).catch(() => []);
+      const match = calls.find((c: any) => normalizePhone10(c.toNumber || c.fromNumber) === d10);
+      if (match) {
+        const st = String(match.status || '').toLowerCase();
+        const dur = Number(match.durationSec || 0);
+        if (st === 'success' || st === 'completed' || dur > 8) return 'CONNECTED';
+        if (['failed', 'no_answer', 'busy', 'cancelled', 'unanswered'].includes(st)) return 'NO_ANSWER';
+      }
+    } catch {
+      // treat network error as pending/retry-safe
+    }
+    return 'PENDING';
   }
 
   async launchDraftCampaign(campaignId: string, companyCode?: string, categoryCode?: string) {
@@ -1395,6 +1635,15 @@ export class AiVoiceService {
         matchedJourneys += upd.rowCount;
         updatedJourneys += upd.rowCount;
       }
+      await pool.query(
+        `UPDATE no_payment_leads
+         SET ai_call_status = CASE WHEN ai_call_status IN ('DISPATCHED_FINAL','DIALING') THEN ai_call_status ELSE $2 END,
+             ai_call_outcome = coalesce($3, ai_call_outcome),
+             ai_call_summary = coalesce($4, ai_call_summary),
+             updated_at = NOW()
+         WHERE phone_10 = $1 AND converted_to_razorpay = FALSE`,
+        [d10, mappedStatus, bestDisp, bestSummary]
+      ).catch(() => null);
     }
 
     lastAutoSyncByWorkspace.set(ws.key, Date.now());
@@ -1493,23 +1742,40 @@ export class AiVoiceService {
       }
     }
 
-    // 2. WhatsApp Outreach Logs from whatsapp_ai_conversations + whatsapp_ai_messages
+    // 2. WhatsApp Outreach Logs (AI WhatsApp Mate + Baileys WhatsApp AI)
     let whatsapp = { sentCount: 0, failedCount: 0, linkSentCount: 0, lastSentAt: null as string | null, lastMessage: null as string | null, lastStatus: 'NOT_SENT' as string };
     if (d10.length >= 10) {
-      const waRes = await pool.query(
-        `SELECT m.status, m.content, m.sender_type, coalesce(m.sent_at, m.created_at) AS ts
-         FROM whatsapp_ai_messages m
-         JOIN whatsapp_ai_conversations c ON c.id = m.conversation_id
-         WHERE right(regexp_replace(coalesce(c.contact_phone,''), '\\D', '', 'g'), 10) = $1
-           AND upper(coalesce(m.sender_type,'')) IN ('AGENT', 'AI_AGENT', 'OUTBOUND', 'SYSTEM')
-         ORDER BY coalesce(m.sent_at, m.created_at) DESC
-         LIMIT 50`,
-        [d10]
-      ).catch(() => ({ rows: [] as any[] }));
-      const rows = waRes.rows || [];
+      const [mateRes, waRes] = await Promise.all([
+        pool
+          .query(
+            `SELECT status, message_text AS content, link_shared, created_at AS ts
+             FROM ai_whatsapp_messages
+             WHERE right(regexp_replace(coalesce(phone_number,''), '\\D', '', 'g'), 10) = $1
+               AND direction = 'OUTBOUND'
+             ORDER BY created_at DESC
+             LIMIT 50`,
+            [d10]
+          )
+          .catch(() => ({ rows: [] as any[] })),
+        pool
+          .query(
+            `SELECT m.status, m.content, (m.content ~* 'https?://|checkout|palmistry|rzp\\.io') AS link_shared, coalesce(m.sent_at, m.created_at) AS ts
+             FROM whatsapp_ai_messages m
+             JOIN whatsapp_ai_conversations c ON c.id = m.conversation_id
+             WHERE right(regexp_replace(coalesce(c.contact_phone,''), '\\D', '', 'g'), 10) = $1
+               AND upper(coalesce(m.sender_type,'')) IN ('AGENT', 'AI_AGENT', 'OUTBOUND', 'SYSTEM')
+             ORDER BY coalesce(m.sent_at, m.created_at) DESC
+             LIMIT 50`,
+            [d10]
+          )
+          .catch(() => ({ rows: [] as any[] })),
+      ]);
+      const rows = [...(mateRes.rows || []), ...(waRes.rows || [])].sort(
+        (a, b) => new Date(b.ts || 0).getTime() - new Date(a.ts || 0).getTime()
+      );
       const failed = rows.filter((r) => String(r.status || '').toLowerCase() === 'failed').length;
       const sent = rows.length - failed;
-      const linkMsgs = rows.filter((r) => /https?:\/\/|checkout|thankyou|rzp\.io/i.test(String(r.content || ''))).length;
+      const linkMsgs = rows.filter((r) => Boolean(r.link_shared) || /https?:\/\/|checkout|palmistry|rzp\.io/i.test(String(r.content || ''))).length;
       if (rows.length > 0) {
         whatsapp = {
           sentCount: sent,

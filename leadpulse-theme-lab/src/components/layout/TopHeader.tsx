@@ -22,6 +22,7 @@ const SEARCH_SHORTCUT_PAGES = [
   { id: 'dashboard', label: 'Dashboard', hint: 'Unified KPIs & Funnel' },
   { id: 'analytics', label: 'Analytics', hint: 'Daily Revenue & Demographics' },
   { id: 'leads', label: 'Lead Management', hint: 'All Customer Journeys' },
+  { id: 'no-payment-leads', label: 'No Payment Lead Management', hint: 'Form-Filled · Never Clicked Pay' },
   { id: 'customers', label: 'Customer 360 CRM', hint: 'Customer Lifetime Profiles' },
   { id: 'automation', label: 'Automation Hub', hint: 'Schedules, Gmail & WhatsApp' },
   { id: 'razorpay', label: 'Razorpay Gateway', hint: 'Settlements & Refunds' },

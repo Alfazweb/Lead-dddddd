@@ -78,7 +78,7 @@ export const EnterpriseDateRangePicker: React.FC<EnterpriseDateRangePickerProps>
     } else if (dateRange === 'YESTERDAY') {
       setSelectedStart(new Date(cYear, cMonth, cDate - 1));
     } else if (dateRange === 'ALL_TIME') {
-      setSelectedStart(new Date(2026, 1, 1));
+      setSelectedStart(new Date(2026, 8, 1));
     }
     if (customDateRange?.endDate) {
       setSelectedEnd(new Date(`${customDateRange.endDate}T00:00:00`));
@@ -128,18 +128,18 @@ export const EnterpriseDateRangePicker: React.FC<EnterpriseDateRangePickerProps>
     },
     {
       id: 'THIS_MONTH',
-      label: 'Nov 2026',
-      getRange: () => ({ start: new Date(2026, 10, 1), end: new Date(2026, 10, 30) })
+      label: 'Nov – Dec',
+      getRange: () => ({ start: new Date(2026, 10, 1), end: new Date(2026, 11, 15) })
     },
     {
       id: 'LAST_MONTH',
-      label: 'Oct 2026',
-      getRange: () => ({ start: new Date(2026, 9, 1), end: new Date(2026, 9, 31) })
+      label: 'Sep – Oct',
+      getRange: () => ({ start: new Date(2026, 8, 1), end: new Date(2026, 9, 31) })
     },
     {
       id: 'ALL_TIME',
       label: 'All Time',
-      getRange: () => ({ start: new Date(2026, 1, 1), end: new Date(cYear, cMonth, cDate) })
+      getRange: () => ({ start: new Date(2026, 8, 1), end: new Date(cYear, cMonth, cDate) })
     }
   ];
 

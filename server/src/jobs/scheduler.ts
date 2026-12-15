@@ -4,6 +4,8 @@ import { backgroundJobs, automationWorkflows } from '../database/schema/index';
 import { metaAdsService } from '../modules/meta-ads/meta-ads.service';
 import { baileysService } from '../modules/whatsapp-baileys/baileys.service';
 import { automationService } from '../modules/automation/automation.service';
+import { aiWhatsappService } from '../modules/ai-whatsapp/ai-whatsapp.service';
+import { noPaymentLeadsService } from '../modules/no-payment-leads/no-payment-leads.service';
 import { env } from '../config/env';
 
 const PRIMARY_TENANT_ID = 'd3b07384-d113-4e00-a548-e8fa89b33a59';
@@ -12,6 +14,7 @@ export class BackgroundScheduler {
   private timer: NodeJS.Timeout | null = null;
   private isProcessing: boolean = false;
   private lastRunTime: number = 0;
+  private lastPostCallCheck: number = 0;
   private cronMinuteCache = new Map<string, string>();
 
   /**
@@ -47,6 +50,17 @@ export class BackgroundScheduler {
     await this.runScheduledAutomationsIST().catch((e) =>
       console.warn('[Scheduler Automation Tick]:', e?.message || e)
     );
+
+    // Check post-call unconverted live rows & No-Payment 4.5m/10m pipeline every 30s
+    if (now - this.lastPostCallCheck >= 30_000) {
+      this.lastPostCallCheck = now;
+      await aiWhatsappService.processPendingPostCallFollowups().catch((e) =>
+        console.warn('[Scheduler Post-Call WA Followup]:', e?.message || e)
+      );
+      await noPaymentLeadsService.processDueNoPaymentPipeline().catch((e) =>
+        console.warn('[Scheduler No-Payment Pipeline]:', e?.message || e)
+      );
+    }
 
     if (!env.META_SYSTEM_USER_ACCESS_TOKEN) {
       return;

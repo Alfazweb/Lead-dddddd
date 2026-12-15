@@ -28,17 +28,30 @@ export const TopMetaCampaignsCard: React.FC<TopMetaCampaignsCardProps> = ({
   onSelectCampaign,
 }) => {
   const [sortBy, setSortBy] = useState<'spend' | 'roas'>('spend');
+  const [showLoss, setShowLoss] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const displayed = useMemo(() => {
-    const list = [...(campaigns || [])].filter((c) => Number(c.spend || 0) > 0);
+  const { displayed, lossCount, hasWinners } = useMemo(() => {
+    const active = [...(campaigns || [])].filter((c) => Number(c.spend || 0) > 0);
+    const getRoas = (c: CampaignItem) => {
+      const spend = Number(c.spend || 0);
+      return spend > 0 ? Number(c.revenue || 0) / spend : Number(c.roas || 0);
+    };
+    const winners = active.filter((c) => getRoas(c) >= 1);
+    const losses = active.length - winners.length;
+    const list = !showLoss && winners.length > 0 ? [...winners] : [...active];
+
     if (sortBy === 'roas') {
-      list.sort((a, b) => Number(b.roas || 0) - Number(a.roas || 0) || Number(b.revenue || 0) - Number(a.revenue || 0));
+      list.sort((a, b) => getRoas(b) - getRoas(a) || Number(b.revenue || 0) - Number(a.revenue || 0));
     } else {
       list.sort((a, b) => Number(b.spend || 0) - Number(a.spend || 0));
     }
-    return list.slice(0, 5);
-  }, [campaigns, sortBy]);
+    return {
+      displayed: list.slice(0, showLoss ? 8 : 5),
+      lossCount: losses,
+      hasWinners: winners.length > 0,
+    };
+  }, [campaigns, sortBy, showLoss]);
 
   const maxScale = Math.max(
     1,
@@ -50,7 +63,7 @@ export const TopMetaCampaignsCard: React.FC<TopMetaCampaignsCardProps> = ({
   const circ = 2 * Math.PI * r;
 
   return (
-    <div className="bg-white rounded-2xl border border-[#eef0f6] shadow-theme-card hover:shadow-theme-card-hover transition-shadow duration-200 p-6 flex flex-col lg:h-[520px]">
+    <div className="bg-white rounded-2xl border border-[#eef0f6] shadow-theme-card hover:shadow-theme-card-hover transition-shadow duration-200 p-6 flex flex-col lg:h-[520px] overflow-hidden">
       {/* Header */}
       <div className="flex items-start justify-between gap-2 pb-2 shrink-0">
         <div>
@@ -87,34 +100,50 @@ export const TopMetaCampaignsCard: React.FC<TopMetaCampaignsCardProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-0.5 bg-[#f8fafc] border border-[#e2e8f0] p-0.5 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setSortBy('spend')}
-            className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold transition-all ${
-              sortBy === 'spend'
-                ? 'bg-[#7c3aed] text-white shadow-sm'
-                : 'text-[#334155] hover:text-[#1e1b4b]'
-            }`}
-          >
-            Top Spend
-          </button>
-          <button
-            type="button"
-            onClick={() => setSortBy('roas')}
-            className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold transition-all ${
-              sortBy === 'roas'
-                ? 'bg-[#7c3aed] text-white shadow-sm'
-                : 'text-[#334155] hover:text-[#1e1b4b]'
-            }`}
-          >
-            Best ROAS
-          </button>
+        <div className="flex items-center gap-1.5">
+          {lossCount > 0 && hasWinners && (
+            <button
+              type="button"
+              onClick={() => setShowLoss((prev) => !prev)}
+              className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-all ${
+                showLoss
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 shadow-xs'
+                  : 'bg-[#f8fafc] text-[#475569] border-[#e2e8f0] hover:text-[#1e1b4b]'
+              }`}
+              title="Toggle loss-making campaigns (< 1.00x ROAS)"
+            >
+              {showLoss ? `Hide Loss (${lossCount})` : `+ Loss (${lossCount})`}
+            </button>
+          )}
+          <div className="flex items-center gap-0.5 bg-[#f8fafc] border border-[#e2e8f0] p-0.5 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setSortBy('spend')}
+              className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold transition-all ${
+                sortBy === 'spend'
+                  ? 'bg-[#7c3aed] text-white shadow-sm'
+                  : 'text-[#334155] hover:text-[#1e1b4b]'
+              }`}
+            >
+              Top Spend
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortBy('roas')}
+              className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold transition-all ${
+                sortBy === 'roas'
+                  ? 'bg-[#7c3aed] text-white shadow-sm'
+                  : 'text-[#334155] hover:text-[#1e1b4b]'
+              }`}
+            >
+              Best ROAS
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Bullet + Radial ROAS Rows (Fixed-top alignment so expanding row never shifts outer card height) */}
-      <div className="space-y-2 flex-1 flex flex-col justify-start">
+      {/* Bullet + Radial ROAS Rows (Scroll-contained so rows/hover strips never overflow card) */}
+      <div className="space-y-2 flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col justify-start">
         {displayed.length === 0 ? (
           <div className="py-12 text-center text-xs font-medium text-[#475569]">
             Loading campaign telemetry...

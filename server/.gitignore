@@ -1,8 +1,8 @@
-# Server environment variables & secrets
-.env
-.env.*
-*.env
-*.env.*
+# Server environment variables (explicitly included per user deploy instruction)
+# .env
+# .env.*
+# *.env
+# *.env.*
 !.env.example
 node_modules/
 dist/

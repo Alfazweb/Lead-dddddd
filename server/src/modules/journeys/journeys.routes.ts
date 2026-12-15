@@ -3,6 +3,9 @@ import { journeysService } from './journeys.service';
 import { requireAuth } from '../../middleware/auth.middleware';
 import { hasWorkspaceDataAccess, isSuperAdminUser } from '../../utils/scope-access';
 import { ForbiddenError } from '../../utils/errors';
+import { pool } from '../../database/client';
+import { swrCache } from '../../utils/swr-cache';
+import { outreachGuardService, normalizePhone10 } from '../ai-whatsapp/outreach-guard.service';
 
 const EMPTY_JOURNEYS_RESPONSE = {
   data: [],
@@ -42,16 +45,43 @@ const EMPTY_ANALYTICS_RESPONSE = {
 
 export async function journeysRoutes(app: FastifyInstance) {
   app.get('/api/v1/journeys/gateway-stats', { preHandler: [requireAuth] }, async (request, reply) => {
-    const canGlobal = hasWorkspaceDataAccess(request.user, 'GLOBALINCH', 'VASTU_REPORT');
-    const canVastuShikhar = hasWorkspaceDataAccess(request.user, 'VASTU_SHIKHAR', 'VASTU');
-    const [globalInch, vastuShikharVastu] = await Promise.all([
-      canGlobal ? journeysService.getGatewayWorkspaceSummary('GLOBALINCH', 'VASTU_REPORT') : Promise.resolve({ journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 }),
-      canVastuShikhar ? journeysService.getGatewayWorkspaceSummary('VASTU_SHIKHAR', 'VASTU') : Promise.resolve({ journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 }),
-    ]);
+    const empty = { journeys: 0, captured: 0, revenue: 0, spend: 0, roas: 0 };
+    const scopes: Array<[string, string]> = [
+      ['GLOBALINCH', 'VASTU_REPORT'],
+      ['GLOBALINCH', 'PALMISTRY'],
+      ['VASTU_SHIKHAR', 'VASTU'],
+      ['VASTU_SHIKHAR', 'ASTROLOGY'],
+      ['VASTU_SHIKHAR', 'CONSULTANCY'],
+      ['MANGO_TREE', 'ASTROSHI'],
+    ];
+    const results = await Promise.all(
+      scopes.map(([comp, cat]) =>
+        hasWorkspaceDataAccess(request.user, comp, cat)
+          ? journeysService.getGatewayWorkspaceSummary(comp, cat)
+          : Promise.resolve(empty)
+      )
+    );
     return reply.status(200).send({
-      GLOBALINCH: { VASTU_REPORT: globalInch },
-      VASTU_SHIKHAR: { VASTU: vastuShikharVastu },
+      GLOBALINCH: { VASTU_REPORT: results[0], PALMISTRY: results[1] },
+      VASTU_SHIKHAR: { VASTU: results[2], ASTROLOGY: results[3], CONSULTANCY: results[4] },
+      MANGO_TREE: { ASTROSHI: results[5] },
     });
+  });
+
+  app.get('/api/v1/journeys/before-after', { preHandler: [requireAuth] }, async (request, reply) => {
+    const q = request.query as any;
+    if (!hasWorkspaceDataAccess(request.user, q.companyCode, q.categoryCode)) {
+      return reply.status(200).send({ before: null, after: null, deltas: null, monthlyTrend: [], campaignsComparison: [], categoryBreakdown: [] });
+    }
+    const data = await journeysService.getBeforeAfterComparison({
+      companyCode: q.companyCode,
+      categoryCode: q.categoryCode,
+      beforeStart: q.beforeStart,
+      beforeEnd: q.beforeEnd,
+      afterStart: q.afterStart,
+      afterEnd: q.afterEnd,
+    });
+    return reply.status(200).send(data);
   });
 
   app.get('/api/v1/workspaces/account-config', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -214,5 +244,39 @@ export async function journeysRoutes(app: FastifyInstance) {
       limit: q.limit ? parseInt(q.limit, 10) : 10,
     });
     return reply.status(200).send(data);
+  });
+
+  /**
+   * DELETE /api/v1/journeys/by-phone/:phone
+   * Cleanly deletes a test/live customer row across Lead Management + No-Payment + AI Call/WA test logs so it can be re-tested fresh
+   */
+  app.delete('/api/v1/journeys/by-phone/:phone', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { phone } = request.params as { phone: string };
+    const d10 = normalizePhone10(phone);
+    if (d10.length < 10) return reply.status(400).send({ ok: false, error: 'Valid 10-digit phone required' });
+
+    const tables = [
+      'customer_journeys',
+      'demo_cj_all',
+      'demo_cj_globalinch_all',
+      'demo_cj_globalinch_palmistry',
+      'demo_cj_globalinch_vastu_report',
+      'demo_cj_vastu_shikhar_all',
+      'demo_cj_vastu_shikhar_vastu',
+      'demo_cj_vastu_shikhar_astrology',
+      'demo_cj_vastu_shikhar_consultancy',
+      'demo_cj_mango_tree_astroshi',
+    ];
+    await Promise.all([
+      ...tables.map((t) =>
+        pool
+          .query(`DELETE FROM ${t} WHERE right(regexp_replace(coalesce(phone_number,''), '\\D', '', 'g'), 10) = $1`, [d10])
+          .catch(() => null)
+      ),
+      pool.query(`DELETE FROM no_payment_leads WHERE phone_10 = $1`, [d10]).catch(() => null),
+      outreachGuardService.clearPhoneTestingHistory(d10),
+    ]);
+    swrCache.invalidatePrefix('journeys:');
+    return reply.status(200).send({ ok: true, phone: d10 });
   });
 }
