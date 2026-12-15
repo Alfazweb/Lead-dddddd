@@ -11,9 +11,8 @@ build/
 coverage/
 *.tsbuildinfo
 
-# Environment variables (explicitly included per user deploy instruction)
-# .env
-# .env.*
+# Environment variables (keep .env & .env.production tracked; ignore machine-only .env.local so Vercel prod builds never bake localhost!)
+.env.local
 *.pem
 *.key
 *.cert

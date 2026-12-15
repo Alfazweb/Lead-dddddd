@@ -5,13 +5,16 @@
 
 function resolveApiBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, '');
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
     if (host !== 'localhost' && host !== '127.0.0.1') {
+      if (configured && !/localhost|127\.0\.0\.1/i.test(configured)) {
+        return configured.replace(/\/+$/, '');
+      }
       return 'https://lead-dddddd.vercel.app/api/v1';
     }
   }
+  if (configured) return configured.replace(/\/+$/, '');
   return 'http://localhost:4001/api/v1';
 }
 
@@ -180,7 +183,7 @@ export class ApiClient {
   }
 
   private getEffectiveBaseUrl(): string {
-    if (this.baseUrl && !this.baseUrl.includes('localhost:4001')) {
+    if (this.baseUrl && !/localhost|127\.0\.0\.1/i.test(this.baseUrl)) {
       return this.baseUrl;
     }
     return resolveApiBaseUrl();
