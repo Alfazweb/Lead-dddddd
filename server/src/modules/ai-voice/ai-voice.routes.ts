@@ -18,6 +18,18 @@ const gateSchema = z.object({
   armed: z.boolean(),
 });
 
+const agentStageSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  prompt: z.string(),
+  transitionLabel: z.string().optional(),
+  transitionCondition: z.string().optional(),
+  allowInterrupt: z.boolean().optional(),
+  addGlobalPrompt: z.boolean().optional(),
+  toolUuids: z.array(z.string()).optional(),
+  documentUuids: z.array(z.string()).optional(),
+});
+
 const agentSchema = z.object({
   companyCode: z.string().optional(),
   categoryCode: z.string().optional(),
@@ -25,7 +37,30 @@ const agentSchema = z.object({
   name: z.string().min(2),
   callType: z.string().optional(),
   useCase: z.string().optional(),
-  prompt: z.string().min(5),
+  prompt: z.string().min(3),
+  activityDescription: z.string().optional(),
+  globalPrompt: z.string().optional(),
+  ttsVoice: z.string().optional(),
+  ttsLanguage: z.string().optional(),
+  ttsSpeed: z.string().optional(),
+  maxCallDuration: z.number().optional(),
+  voicemailDetection: z.boolean().optional(),
+  ambientNoiseEnabled: z.boolean().optional(),
+  greetingType: z.string().optional(),
+  greeting: z.string().optional(),
+  allowInterrupt: z.boolean().optional(),
+  delayedStart: z.boolean().optional(),
+  delayedStartDuration: z.number().optional(),
+  endCallPrompt: z.string().optional(),
+  businessPolicy: z.string().optional(),
+  appointmentBooking: z.boolean().optional(),
+  transferPhoneNumber: z.string().nullable().optional(),
+  toolUuids: z.array(z.string()).optional(),
+  documentUuids: z.array(z.string()).optional(),
+  stages: z.array(agentStageSchema).optional(),
+  workflowNodes: z.array(z.any()).optional(),
+  workflowEdges: z.array(z.any()).optional(),
+  publishNow: z.boolean().optional(),
 });
 
 const campaignSchema = z.object({
@@ -140,15 +175,34 @@ export async function aiVoiceRoutes(app: FastifyInstance) {
     return reply.send({ data: await aiVoiceService.getCustomerOutreachHistory(q) });
   });
 
+  app.get('/api/v1/ai-voice/agent-options', { preHandler: [requireAuth] }, async (req, reply) => {
+    const q = (req.query || {}) as { companyCode?: string; categoryCode?: string };
+    return reply.send({ data: await aiVoiceService.getAgentOptions(q.companyCode, q.categoryCode) });
+  });
+
   app.get('/api/v1/ai-voice/agents', { preHandler: [requireAuth] }, async (req, reply) => {
     const q = (req.query || {}) as { companyCode?: string; categoryCode?: string };
     return reply.send({ data: await aiVoiceService.listAgents(q.companyCode, q.categoryCode) });
+  });
+
+  app.get('/api/v1/ai-voice/agents/:id', { preHandler: [requireAuth] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const q = (req.query || {}) as { companyCode?: string; categoryCode?: string };
+    const detail = await aiVoiceService.getAgentDetail(q.companyCode, q.categoryCode, id);
+    if (!detail) return reply.status(404).send({ error: 'Agent not found' });
+    return reply.send({ data: detail });
   });
 
   app.post('/api/v1/ai-voice/agents', { preHandler: [requireAuth] }, async (req, reply) => {
     const parsed = agentSchema.safeParse(req.body);
     if (!parsed.success) return reply.status(400).send({ error: 'Invalid agent payload' });
     return reply.send(await aiVoiceService.saveAgent(parsed.data.companyCode, parsed.data.categoryCode, parsed.data));
+  });
+
+  app.delete('/api/v1/ai-voice/agents/:id', { preHandler: [requireAuth] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const q = (req.query || {}) as { companyCode?: string; categoryCode?: string };
+    return reply.send(await aiVoiceService.deleteAgent(q.companyCode, q.categoryCode, id));
   });
 
   app.get('/api/v1/ai-voice/campaigns', { preHandler: [requireAuth] }, async (req, reply) => {

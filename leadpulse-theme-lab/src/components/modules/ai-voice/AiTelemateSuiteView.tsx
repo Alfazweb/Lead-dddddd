@@ -13,6 +13,7 @@ import { LeadsTableSection } from '../../leads/LeadsTableSection';
 import { ALL_JOURNEY_COLUMNS, AiCrmQuickTabId, JourneyFilterBar } from '../../journeys/JourneyFilterBar';
 import { JourneyDetailDrawer } from '../../journeys/JourneyDetailDrawer';
 import { AiCampaignsStudio } from './AiCampaignsStudio';
+import { AiAgentsStudio } from './AiAgentsStudio';
 import {
   Bot,
   PhoneCall,
@@ -25,7 +26,6 @@ import {
   ShieldAlert,
   ArrowRight,
   Eye,
-  Edit3,
   Upload,
   Settings,
   X,
@@ -46,6 +46,11 @@ const PROVIDER_OPTIONS = [
   { id: 'BLAND', label: 'Bland AI Calling (Schema Ready)', defaultUrl: 'https://api.bland.ai/v1' },
   { id: 'CUSTOM_REST', label: 'Custom Voice REST API', defaultUrl: '' },
 ] as const;
+
+const suiteMemoryCache = new Map<
+  string,
+  { overview: any; agents: any[]; campaignsData: any; kbDocs: any[]; crmRows?: CustomerJourneyItem[]; crmSummary?: JourneySummary; crmTotal?: number; crmTotalPages?: number; ts: number }
+>();
 
 // Enable EVERY Lead Management column + EVERY new AI Calling telemetry column inside AI CRM
 const ALL_CRM_COLUMNS_VISIBLE: Record<string, boolean> = ALL_JOURNEY_COLUMNS.reduce<Record<string, boolean>>(
@@ -319,21 +324,25 @@ function AiPerformanceMultiChart({
 
 export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initialTab = 'overview' }) => {
   const { selectedCompany, selectedVertical, dateRange, customDateRange } = useApp();
+  const wsCacheKey = `${selectedCompany}:${selectedVertical}`;
+  const cachedInit = suiteMemoryCache.get(wsCacheKey);
   const [activeTab, setActiveTab] = useState<AiSuiteTab>(initialTab);
   const [funnelMode, setFunnelMode] = useState<'USERS' | 'VALUE'>('USERS');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedInit?.overview);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const [overview, setOverview] = useState<any>(null);
-  const [agents, setAgents] = useState<any[]>([]);
+  const [overview, setOverview] = useState<any>(cachedInit?.overview || null);
+  const [agents, setAgents] = useState<any[]>(cachedInit?.agents || []);
   const [campaignsData, setCampaignsData] = useState<{
     local: any[];
     remote: any[];
     phoneNumbers: any[];
     credits: number | null;
     connected: boolean;
-  }>({ local: [], remote: [], phoneNumbers: [], credits: null, connected: false });
-  const [kbDocs, setKbDocs] = useState<any[]>([]);
+  }>(
+    cachedInit?.campaignsData || { local: [], remote: [], phoneNumbers: [], credits: null, connected: false }
+  );
+  const [kbDocs, setKbDocs] = useState<any[]>(cachedInit?.kbDocs || []);
 
   // CRM State (Full 34 Lead Management + AI columns with Cascade Filter)
   const [crmRows, setCrmRows] = useState<CustomerJourneyItem[]>([]);
@@ -356,13 +365,6 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
   const [cfgProviderId, setCfgProviderId] = useState('AITELEMATE');
   const [cfgBaseUrl, setCfgBaseUrl] = useState('https://api.aitelemate.com/api/v1');
   const [savingCfg, setSavingCfg] = useState(false);
-
-  const [showAgentModal, setShowAgentModal] = useState(false);
-  const [editAgentId, setEditAgentId] = useState<string | undefined>(undefined);
-  const [agentName, setAgentName] = useState('');
-  const [agentUseCase, setAgentUseCase] = useState('Failed Checkout Recovery');
-  const [agentPrompt, setAgentPrompt] = useState('');
-  const [savingAgent, setSavingAgent] = useState(false);
 
   const [showKbModal, setShowKbModal] = useState(false);
   const [kbTitle, setKbTitle] = useState('');
@@ -396,9 +398,78 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
     if (typeof window !== 'undefined') window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
+  const refreshCampaignsOnly = useCallback(async () => {
+    const campRes = await themeLabApi.getAiVoiceCampaigns().catch(() => ({ data: { remote: [], local: [] } }));
+    const nextCamp = {
+      local: Array.isArray(campRes?.data?.local) ? campRes.data.local : [],
+      remote: Array.isArray(campRes?.data?.remote) ? campRes.data.remote : [],
+      phoneNumbers: Array.isArray(campRes?.data?.phoneNumbers) ? campRes.data.phoneNumbers : (overview?.provider?.phoneNumbers || []),
+      credits: campRes?.data?.credits ?? overview?.provider?.credits ?? null,
+      connected: Boolean(campRes?.data?.connected ?? overview?.provider?.connected),
+    };
+    setCampaignsData(nextCamp);
+    const prev = suiteMemoryCache.get(wsCacheKey) || ({ overview: null, agents: [], kbDocs: [], ts: 0 } as any);
+    suiteMemoryCache.set(wsCacheKey, { ...prev, campaignsData: nextCamp, ts: Date.now() });
+  }, [overview?.provider?.credits, overview?.provider?.connected, overview?.provider?.phoneNumbers, wsCacheKey]);
+
   const loadSuite = useCallback(async () => {
-    setLoading(true);
+    const cached = suiteMemoryCache.get(wsCacheKey);
+    if (cached?.overview) {
+      setOverview(cached.overview);
+      setAgents(cached.agents || []);
+      if (cached.campaignsData) setCampaignsData(cached.campaignsData);
+      setKbDocs(cached.kbDocs || []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
+      // Prioritize ONLY the currently open sub-tab first so UI paints fast; warm secondary tabs cleanly
+      if (activeTab === 'agents') {
+        const agRes = await themeLabApi.getAiVoiceAgents().catch(() => ({ data: [] }));
+        const agList = Array.isArray(agRes?.data) ? agRes.data : [];
+        setAgents(agList);
+        const prev = suiteMemoryCache.get(wsCacheKey) || ({ overview: null, kbDocs: [] } as any);
+        suiteMemoryCache.set(wsCacheKey, { ...prev, agents: agList, ts: Date.now() });
+        setLoading(false);
+        return;
+      }
+
+      if (activeTab === 'campaigns') {
+        const [campRes, agRes] = await Promise.all([
+          themeLabApi.getAiVoiceCampaigns().catch(() => ({ data: { remote: [], local: [] } })),
+          themeLabApi.getAiVoiceAgents().catch(() => ({ data: [] })),
+        ]);
+        const agList = Array.isArray(agRes?.data) ? agRes.data : [];
+        const campObj = {
+          local: Array.isArray(campRes?.data?.local) ? campRes.data.local : [],
+          remote: Array.isArray(campRes?.data?.remote) ? campRes.data.remote : [],
+          phoneNumbers: Array.isArray(campRes?.data?.phoneNumbers) ? campRes.data.phoneNumbers : [],
+          credits: campRes?.data?.credits ?? null,
+          connected: Boolean(campRes?.data?.connected),
+        };
+        setAgents(agList);
+        setCampaignsData(campObj);
+        const prev = suiteMemoryCache.get(wsCacheKey) || ({ overview: null, kbDocs: [] } as any);
+        suiteMemoryCache.set(wsCacheKey, { ...prev, agents: agList, campaignsData: campObj, ts: Date.now() });
+        setLoading(false);
+        return;
+      }
+
+      if (activeTab === 'crm') {
+        const ovRes = await themeLabApi
+          .getAiVoiceOverview({ startDate: resolvedDates.startDate, endDate: resolvedDates.endDate })
+          .catch(() => ({ data: null }));
+        const ov = ovRes?.data || null;
+        if (ov) {
+          setOverview(ov);
+          const prev = suiteMemoryCache.get(wsCacheKey) || ({ agents: [], kbDocs: [] } as any);
+          suiteMemoryCache.set(wsCacheKey, { ...prev, overview: ov, ts: Date.now() });
+        }
+        setLoading(false);
+        return;
+      }
+
       const [ovRes, agRes, campRes, kbRes] = await Promise.all([
         themeLabApi.getAiVoiceOverview({ startDate: resolvedDates.startDate, endDate: resolvedDates.endDate }).catch(() => ({ data: null })),
         themeLabApi.getAiVoiceAgents().catch(() => ({ data: [] })),
@@ -406,17 +477,20 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
         themeLabApi.getAiVoiceKnowledgeBase().catch(() => ({ data: [] })),
       ]);
       const ov = ovRes?.data || null;
-      setOverview(ov);
       const agList = Array.isArray(agRes?.data) ? agRes.data : [];
-      setAgents(agList);
-      setCampaignsData({
+      const campObj = {
         local: Array.isArray(campRes?.data?.local) ? campRes.data.local : [],
         remote: Array.isArray(campRes?.data?.remote) ? campRes.data.remote : [],
         phoneNumbers: Array.isArray(campRes?.data?.phoneNumbers) ? campRes.data.phoneNumbers : (ov?.provider?.phoneNumbers || []),
         credits: campRes?.data?.credits ?? ov?.provider?.credits ?? null,
         connected: Boolean(campRes?.data?.connected ?? ov?.provider?.connected),
-      });
-      setKbDocs(Array.isArray(kbRes?.data) ? kbRes.data : []);
+      };
+      const kbList = Array.isArray(kbRes?.data) ? kbRes.data : [];
+      setOverview(ov);
+      setAgents(agList);
+      setCampaignsData(campObj);
+      setKbDocs(kbList);
+      suiteMemoryCache.set(wsCacheKey, { overview: ov, agents: agList, campaignsData: campObj, kbDocs: kbList, ts: Date.now() });
       if (ov?.provider) {
         setCfgProviderId(ov.provider.providerId || 'AITELEMATE');
         setCfgBaseUrl(ov.provider.baseUrl || 'https://api.aitelemate.com/api/v1');
@@ -424,7 +498,7 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
     } finally {
       setLoading(false);
     }
-  }, [selectedCompany, selectedVertical, resolvedDates.startDate, resolvedDates.endDate]);
+  }, [wsCacheKey, activeTab, selectedCompany, selectedVertical, resolvedDates.startDate, resolvedDates.endDate]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedCrmSearch(crmFilters.search || ''), 200);
@@ -502,24 +576,25 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
 
   useEffect(() => {
     if (activeTab === 'crm') {
-      void themeLabApi.syncAiVoiceToJourneys().catch(() => null).finally(() => loadCrmJourneys());
+      void loadCrmJourneys();
     }
   }, [activeTab, loadCrmJourneys]);
 
-  const handleSaveAgent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingAgent(true);
-    const res = await themeLabApi.saveAiVoiceAgent({ id: editAgentId, name: agentName, useCase: agentUseCase, prompt: agentPrompt });
-    setSavingAgent(false);
-    setShowAgentModal(false);
-    setBanner({
-      type: 'ok',
-      text: res?.syncedToProvider
-        ? `Agent "${agentName}" saved & published to live AiTeleMate!`
-        : `Agent "${agentName}" saved locally.`,
-    });
-    loadSuite();
-  };
+  // Run background call sync ONLY once on entering AI CRM tab (never blocking table load or filters!)
+  const crmSyncRunRef = React.useRef<number>(0);
+  useEffect(() => {
+    if (activeTab !== 'crm') return;
+    if (Date.now() - crmSyncRunRef.current < 30_000) return;
+    crmSyncRunRef.current = Date.now();
+    void themeLabApi
+      .syncAiVoiceToJourneys()
+      .then((res) => {
+        if (Number(res?.data?.updatedJourneys || 0) > 0) {
+          void loadCrmJourneys();
+        }
+      })
+      .catch(() => null);
+  }, [activeTab, loadCrmJourneys]);
 
   const handleSaveKb = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1144,6 +1219,7 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
           campaignsData={campaignsData}
           dateRange={resolvedDates}
           onRefreshAll={loadSuite}
+          onRefreshCampaignsOnly={refreshCampaignsOnly}
           onBanner={setBanner}
           onOpenAgentsTab={() => navigateSuite('agents')}
         />
@@ -1151,64 +1227,13 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
 
       {/* ===================== 3. VOICE AGENTS ===================== */}
       {activeTab === 'agents' && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl p-5 border border-[#eef0f6] shadow-theme-card flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-[#0f172a]">Workspace Voice Agents ({agents.length})</h3>
-              <p className="text-xs text-[#64748b]">Isolated voice prompt scripts stored inside PostgreSQL for {selectedCompany} · {selectedVertical}.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setEditAgentId(undefined);
-                setAgentName('');
-                setAgentUseCase('Failed Checkout Recovery');
-                setAgentPrompt('');
-                setShowAgentModal(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6d28d9] text-white text-xs font-bold"
-            >
-              <Plus className="w-4 h-4" /> Create Voice Agent
-            </button>
-          </div>
-          {agents.length === 0 ? (
-            <div className="bg-white rounded-2xl p-10 text-center border border-[#eef0f6] text-xs text-[#64748b]">
-              0 Voice Agents created yet. Add your own prompt templates here.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {agents.map((a: any) => (
-                <div key={a.id} className="bg-white rounded-2xl p-4 border border-[#eef0f6] shadow-theme-card space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-bold text-[#0f172a]">{a.name}</h4>
-                        <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold ${a.source === 'AITELEMATE' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-[#475569]'}`}>
-                          {a.source === 'AITELEMATE' ? 'AiTeleMate' : 'Local'}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-[#6d28d9] font-semibold">{a.useCase}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditAgentId(a.id);
-                        setAgentName(a.name);
-                        setAgentUseCase(a.useCase || '');
-                        setAgentPrompt(a.prompt || '');
-                        setShowAgentModal(true);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold"
-                    >
-                      <Edit3 className="w-3 h-3" /> Edit
-                    </button>
-                  </div>
-                  <p className="text-xs text-[#475569] bg-slate-50 rounded-xl p-3 border border-slate-100 line-clamp-4">{a.prompt}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <AiAgentsStudio
+          agents={agents}
+          selectedCompany={selectedCompany}
+          selectedVertical={selectedVertical}
+          onReload={loadSuite}
+          onBanner={setBanner}
+        />
       )}
 
       {/* ===================== 4. KNOWLEDGE BASE ===================== */}
@@ -1427,21 +1452,6 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowProviderModal(false)} className="px-3.5 py-2 rounded-xl border border-slate-200 font-bold">Cancel</button>
               <button type="submit" disabled={savingCfg} className="px-4 py-2 rounded-xl bg-[#6d28d9] text-white font-bold">Save</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {showAgentModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form onSubmit={handleSaveAgent} className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-5 space-y-3 shadow-xl text-xs">
-            <h3 className="text-sm font-bold text-[#0f172a]">{editAgentId ? 'Edit Voice Agent' : 'Create Voice Agent'}</h3>
-            <input required value={agentName} onChange={(e) => setAgentName(e.target.value)} placeholder="Agent Name" className="w-full rounded-xl border border-slate-200 px-3 py-2" />
-            <input value={agentUseCase} onChange={(e) => setAgentUseCase(e.target.value)} placeholder="Use Case" className="w-full rounded-xl border border-slate-200 px-3 py-2" />
-            <textarea required rows={5} value={agentPrompt} onChange={(e) => setAgentPrompt(e.target.value)} placeholder="System prompt..." className="w-full rounded-xl border border-slate-200 p-2.5" />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAgentModal(false)} className="px-3.5 py-2 rounded-xl border border-slate-200 font-bold">Cancel</button>
-              <button type="submit" disabled={savingAgent} className="px-4 py-2 rounded-xl bg-[#6d28d9] text-white font-bold">Save Agent</button>
             </div>
           </form>
         </div>

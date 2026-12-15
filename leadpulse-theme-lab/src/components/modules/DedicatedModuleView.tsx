@@ -16,6 +16,7 @@ import { SettingsView } from './settings/SettingsView';
 import { CorporateAccountsView } from './gateway/CorporateAccountsView';
 import { WatiView } from './wati/WatiView';
 import { AiTelemateSuiteView } from './ai-voice/AiTelemateSuiteView';
+import { AiWhatsappMateView } from './ai-whatsapp/AiWhatsappMateView';
 import { TestingAiView } from './testing-ai/TestingAiView';
 import { AnalyticsSuiteView } from './analytics/AnalyticsSuiteView';
 import { EnterpriseDateRangePicker } from '../ui/EnterpriseDateRangePicker';
@@ -30,6 +31,8 @@ const DATE_FILTERED_MODULES = new Set<NavigationModule>([
   'meta-ads',
   'ai-voice',
   'ai-crm-calls',
+  'wa-dashboard',
+  'wa-crm',
 ]);
 
 interface DedicatedModuleViewProps {
@@ -97,6 +100,16 @@ export const DedicatedModuleView: React.FC<DedicatedModuleViewProps> = ({
         return <AiTelemateSuiteView initialTab="knowledge" />;
       case 'ai-crm-calls':
         return <AiTelemateSuiteView initialTab="crm" />;
+      case 'wa-dashboard':
+        return <AiWhatsappMateView initialTab="overview" />;
+      case 'wa-accounts':
+        return <AiWhatsappMateView initialTab="accounts" />;
+      case 'wa-campaigns':
+        return <AiWhatsappMateView initialTab="campaigns" />;
+      case 'wa-agents':
+        return <AiWhatsappMateView initialTab="agents" />;
+      case 'wa-crm':
+        return <AiWhatsappMateView initialTab="crm" />;
       case 'testing-ai':
         return <TestingAiView />;
       case 'analytics':
@@ -198,6 +211,36 @@ export const DedicatedModuleView: React.FC<DedicatedModuleViewProps> = ({
           title: 'AI CRM & Customer Journeys',
           desc: '',
         };
+      case 'wa-dashboard':
+        return {
+          section: 'AI WhatsApp Mate',
+          title: 'WA Dashboard',
+          desc: 'Campaign outreach telemetry, 2-way Groq AI recovery funnel & auto Thank-You tracking.',
+        };
+      case 'wa-accounts':
+        return {
+          section: 'AI WhatsApp Mate',
+          title: 'WA Accounts (QR & Business API)',
+          desc: 'Connect Free WhatsApp QR or Official Meta WABA per workspace, with Live Gate OFF by default.',
+        };
+      case 'wa-campaigns':
+        return {
+          section: 'AI WhatsApp Mate',
+          title: 'WA Campaigns',
+          desc: 'Target Failed, Unpaid, or Voice-Uncoverted leads with Cards, Calendar & confirmed dispatch.',
+        };
+      case 'wa-agents':
+        return {
+          section: 'AI WhatsApp Mate',
+          title: 'WA Bots, KB & Rules',
+          desc: 'Configure AI Personas, Product Knowledge Base & Keyword / Payment Thank-You triggers.',
+        };
+      case 'wa-crm':
+        return {
+          section: 'AI WhatsApp Mate',
+          title: 'WA CRM & Team Inbox',
+          desc: '2-way WhatsApp conversations with AI Active vs Human Handoff & conversion stages.',
+        };
       case 'testing-ai':
         return {
           section: 'Business & Growth',
@@ -250,44 +293,46 @@ export const DedicatedModuleView: React.FC<DedicatedModuleViewProps> = ({
   };
 
   const meta = getHeaderMeta();
+  const hidePageHeader = module === 'ai-agents' || module === 'wa-crm';
 
   return (
-    <div key={module} className="space-y-5 min-w-0 w-full animate-tab-switch">
-      {/* Clean 2026 Minimal Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-1">
-        <div>
-          {meta.section && (
-            <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[#475569]">
-              <span>{meta.section}</span>
-              <span>/</span>
-              <span className="text-[#1e293b]">{meta.title}</span>
-            </div>
-          )}
-          <h1 className="text-[22px] font-bold tracking-[-0.025em] text-[#0f172a] mt-0.5">
-            {meta.title}
-          </h1>
-          {meta.desc && <p className="text-[13px] font-medium text-[#334155] mt-0.5">{meta.desc}</p>}
-        </div>
+    <div key={module} className={hidePageHeader ? 'min-w-0 w-full animate-tab-switch' : 'space-y-5 min-w-0 w-full animate-tab-switch'}>
+      {!hidePageHeader && (
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-1">
+          <div>
+            {meta.section && (
+              <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[#475569]">
+                <span>{meta.section}</span>
+                <span>/</span>
+                <span className="text-[#1e293b]">{meta.title}</span>
+              </div>
+            )}
+            <h1 className="text-[22px] font-bold tracking-[-0.025em] text-[#0f172a] mt-0.5">
+              {meta.title}
+            </h1>
+            {meta.desc && <p className="text-[13px] font-medium text-[#334155] mt-0.5">{meta.desc}</p>}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto relative z-40">
-          {DATE_FILTERED_MODULES.has(module) && (
-            <div className="bg-white rounded-xl p-1 border border-slate-200/90 shadow-xs flex items-center gap-2">
-              <span className="pl-2 text-[10.5px] font-bold uppercase tracking-wider text-[#64748b]">
-                Period
-              </span>
-              <EnterpriseDateRangePicker align="right" />
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={onBackToDashboard}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/90 text-xs font-semibold text-slate-700 hover:text-[#0f172a] hover:border-slate-300 shadow-xs transition-all cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-[#475569]" />
-            <span>Dashboard</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto relative z-40">
+            {DATE_FILTERED_MODULES.has(module) && (
+              <div className="bg-white rounded-xl p-1 border border-slate-200/90 shadow-xs flex items-center gap-2">
+                <span className="pl-2 text-[10.5px] font-bold uppercase tracking-wider text-[#64748b]">
+                  Period
+                </span>
+                <EnterpriseDateRangePicker align="right" />
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onBackToDashboard}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/90 text-xs font-semibold text-slate-700 hover:text-[#0f172a] hover:border-slate-300 shadow-xs transition-all cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-[#475569]" />
+              <span>Dashboard</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Direct Module Workspace */}
       <div className="min-w-0 w-full">{renderModuleContent()}</div>

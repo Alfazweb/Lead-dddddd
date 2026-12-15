@@ -24,10 +24,10 @@ export interface SandboxWaDispatchState {
 // Pure in-memory isolated sandbox state (zero CRM/PostgreSQL database writes)
 let sandboxPowerEnabled = true;
 let sandboxApiKeyOverride = '';
-let sandboxWebhookBaseUrl = (env.SANDBOX_WEBHOOK_BASE_URL || 'https://tiffany-transit-considerations-posters.trycloudflare.com').trim();
+let sandboxWebhookBaseUrl = (env.SANDBOX_WEBHOOK_BASE_URL || 'https://player-puts-kijiji-anywhere.trycloudflare.com').trim();
 const sandboxCallerNumber = '+919429391615';
-const SANDBOX_AGENT_ID = '1ca2554d-94a4-42ec-8e1f-a65cc7cb0a3b';
-const SANDBOX_WHATSAPP_TOOL_ID = 'fa190817-db79-4343-aae5-2d993e368b76';
+const SANDBOX_AGENT_ID = '3d21cfd2-a69b-4390-92e0-b4c540b5e450';
+const SANDBOX_WHATSAPP_TOOL_ID = '7641464f-358e-4e5f-89a9-ed1fb404975d';
 const sandboxWaStateByRow = new Map<string, SandboxWaDispatchState>();
 const sandboxCallContextByPhone = new Map<
   string,
@@ -724,7 +724,7 @@ export async function aiTelemateSandboxRoutes(app: FastifyInstance) {
         triggerSource: 'MID_CALL_TOOL',
       });
       if (!ctx) {
-        await markCampaignWhatsAppSent(targetPhone, linkUrl, campCtx?.companyCode, campCtx?.categoryCode);
+        void markCampaignWhatsAppSent(targetPhone, linkUrl, campCtx?.companyCode, campCtx?.categoryCode).catch(() => null);
       }
       if (ctx) ctx.autoWaTriggered = true;
       if (callId) {

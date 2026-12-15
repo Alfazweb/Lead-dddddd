@@ -49,6 +49,7 @@ interface AiCampaignsStudioProps {
   };
   dateRange: { startDate?: string; endDate?: string };
   onRefreshAll: () => Promise<void>;
+  onRefreshCampaignsOnly?: () => Promise<void>;
   onBanner: (banner: { type: 'ok' | 'err'; text: string }) => void;
   onOpenAgentsTab: () => void;
 }
@@ -106,9 +107,11 @@ export const AiCampaignsStudio: React.FC<AiCampaignsStudioProps> = ({
   agents,
   campaignsData,
   onRefreshAll,
+  onRefreshCampaignsOnly,
   onBanner,
   onOpenAgentsTab,
 }) => {
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const { dateRange: ctxDateRange, customDateRange } = useApp();
   const [isCreatePage, setIsCreatePage] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -160,7 +163,10 @@ export const AiCampaignsStudio: React.FC<AiCampaignsStudioProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
 
-  const localCampaigns = campaignsData.local || [];
+  const localCampaigns = useMemo(
+    () => (campaignsData.local || []).filter((c: any) => !deletedIds.has(c.id)),
+    [campaignsData.local, deletedIds]
+  );
   const remoteCampaigns = campaignsData.remote || [];
   const phoneNumbers = campaignsData.phoneNumbers || [];
   const primaryCaller =
@@ -1305,8 +1311,19 @@ export const AiCampaignsStudio: React.FC<AiCampaignsStudioProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await themeLabApi.deleteAiVoiceCampaign(c.id);
-                            onRefreshAll();
+                            const idToDelete = c.id;
+                            setDeletedIds((prev) => new Set(prev).add(idToDelete));
+                            try {
+                              await themeLabApi.deleteAiVoiceCampaign(idToDelete);
+                              void (onRefreshCampaignsOnly ? onRefreshCampaignsOnly() : onRefreshAll()).catch(() => null);
+                            } catch (err: any) {
+                              setDeletedIds((prev) => {
+                                const next = new Set(prev);
+                                next.delete(idToDelete);
+                                return next;
+                              });
+                              onBanner({ type: 'err', text: err?.message || 'Failed to delete campaign.' });
+                            }
                           }}
                           className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
                           title="Delete campaign record"

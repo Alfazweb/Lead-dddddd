@@ -1,12 +1,17 @@
 import crypto from 'crypto';
 import { pool } from '../../database/client';
 import { env } from '../../config/env';
+import { swrCache } from '../../utils/swr-cache';
 import { resolveWorkspaceTables } from '../journeys/journeys.service';
 import {
+  AgentFullConfigInput,
   getAdapterForProvider,
   VoiceProviderCredentials,
   VoiceProviderId,
 } from './ai-voice.adapter';
+
+const AI_VOICE_SWR_OPTIONS = { freshMs: 25_000, staleMs: 300_000 };
+const AI_VOICE_SLOW_SWR_OPTIONS = { freshMs: 60_000, staleMs: 600_000 };
 
 // LIVE REST API ENABLED: Calls strictly ONLY trigger on explicit Campaign Create/Launch confirmation inside Campaigns.
 const ENABLE_REAL_VOICE_API = true;
@@ -105,9 +110,11 @@ export class AiVoiceService {
         prompt TEXT NOT NULL,
         voice_label VARCHAR(100) DEFAULT 'Standard Hindi/English',
         status VARCHAR(30) NOT NULL DEFAULT 'READY',
+        config_json JSONB,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE ai_voice_local_agents ADD COLUMN IF NOT EXISTS config_json JSONB;
 
       CREATE TABLE IF NOT EXISTS ai_voice_local_kb (
         id VARCHAR(120) PRIMARY KEY,
@@ -150,40 +157,45 @@ export class AiVoiceService {
     await this.ensureTables();
     const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
 
-    const { rows } = await pool.query(
-      `SELECT * FROM workspace_ai_voice_configs WHERE company_code = $1 AND category_code = $2 LIMIT 1`,
-      [comp, cat]
-    );
-    const r = rows[0];
-    const envKey = String(env.AITELEMATE_API_KEY || '').trim();
-    const explicitDummy = r?.provider_id === 'MOCK_DUMMY' && r?.base_url === 'mock://explicit-dummy';
-    if (!ENABLE_REAL_VOICE_API || explicitDummy) {
-      return {
-        providerId: 'MOCK_DUMMY',
-        providerLabel: 'Dummy Voice API (Safe Mode · 0 Real Calls)',
-        baseUrl: 'mock://explicit-dummy',
-        apiKey: '',
-        gateArmed: Boolean(r?.calling_gate_armed),
-      };
-    }
+    return swrCache.getOrRevalidate(
+      `aiVoice:creds:${comp}:${cat}`,
+      async () => {
+        const { rows } = await pool.query(
+          `SELECT * FROM workspace_ai_voice_configs WHERE company_code = $1 AND category_code = $2 LIMIT 1`,
+          [comp, cat]
+        );
+        const r = rows[0];
+        const envKey = String(env.AITELEMATE_API_KEY || '').trim();
+        const explicitDummy = r?.provider_id === 'MOCK_DUMMY' && r?.base_url === 'mock://explicit-dummy';
+        if (!ENABLE_REAL_VOICE_API || explicitDummy) {
+          return {
+            providerId: 'MOCK_DUMMY' as VoiceProviderId,
+            providerLabel: 'Dummy Voice API (Safe Mode · 0 Real Calls)',
+            baseUrl: 'mock://explicit-dummy',
+            apiKey: '',
+            gateArmed: Boolean(r?.calling_gate_armed),
+          };
+        }
 
-    const activeKey = String(r?.api_key || envKey).trim();
-    const resolvedProvider = (r?.provider_id && r.provider_id !== 'MOCK_DUMMY' ? r.provider_id : activeKey ? 'AITELEMATE' : 'MOCK_DUMMY') as VoiceProviderId;
-    return {
-      providerId: resolvedProvider,
-      providerLabel: resolvedProvider === 'AITELEMATE' ? 'AiTeleMate REST API (Live Campaigns-Gated)' : (r?.provider_label || 'Custom Voice API'),
-      baseUrl: r?.base_url && !String(r.base_url).startsWith('mock://') ? r.base_url : 'https://api.aitelemate.com/api/v1',
-      apiKey: activeKey,
-      defaultAgentId: r?.default_agent_id || null,
-      defaultPhoneNumberId: r?.default_phone_number_id || null,
-      defaultTelephonyConfigId: r?.default_telephony_config_id || null,
-      defaultCallerNumber: r?.default_caller_number || '+919429391615',
-      gateArmed: Boolean(r?.calling_gate_armed ?? true),
-    };
+        const activeKey = String(r?.api_key || envKey).trim();
+        const resolvedProvider = (r?.provider_id && r.provider_id !== 'MOCK_DUMMY' ? r.provider_id : activeKey ? 'AITELEMATE' : 'MOCK_DUMMY') as VoiceProviderId;
+        return {
+          providerId: resolvedProvider,
+          providerLabel: resolvedProvider === 'AITELEMATE' ? 'AiTeleMate REST API (Live Campaigns-Gated)' : (r?.provider_label || 'Custom Voice API'),
+          baseUrl: r?.base_url && !String(r.base_url).startsWith('mock://') ? r.base_url : 'https://api.aitelemate.com/api/v1',
+          apiKey: activeKey,
+          defaultAgentId: r?.default_agent_id || null,
+          defaultPhoneNumberId: r?.default_phone_number_id || null,
+          defaultTelephonyConfigId: r?.default_telephony_config_id || null,
+          defaultCallerNumber: r?.default_caller_number || '+919429391615',
+          gateArmed: Boolean(r?.calling_gate_armed ?? true),
+        };
+      },
+      { freshMs: 120_000, staleMs: 600_000 }
+    );
   }
 
-  async getPublicConfig(companyCode?: string, categoryCode?: string) {
-    const creds = await this.resolveCredentials(companyCode, categoryCode);
+  private toPublicConfig(creds: VoiceProviderCredentials & { gateArmed: boolean }) {
     const key = creds.apiKey || '';
     const maskedApiKey = key.length > 12 ? `${key.slice(0, 10)}...${key.slice(-5)}` : key ? '****' : 'NOT_SET';
     return {
@@ -198,6 +210,11 @@ export class AiVoiceService {
     };
   }
 
+  async getPublicConfig(companyCode?: string, categoryCode?: string) {
+    const creds = await this.resolveCredentials(companyCode, categoryCode);
+    return this.toPublicConfig(creds);
+  }
+
   async setCallingGate(companyCode: string | undefined, categoryCode: string | undefined, armed: boolean) {
     await this.ensureTables();
     const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
@@ -207,6 +224,8 @@ export class AiVoiceService {
        ON CONFLICT (company_code, category_code) DO UPDATE SET calling_gate_armed = EXCLUDED.calling_gate_armed, updated_at = NOW()`,
       [`${comp}:${cat}`, comp, cat, armed]
     );
+    swrCache.invalidatePrefix(`aiVoice:creds:${comp}:${cat}`);
+    swrCache.invalidatePrefix('aiVoice:overview:');
     return this.getPublicConfig(comp, cat);
   }
 
@@ -251,6 +270,7 @@ export class AiVoiceService {
         input.apiKey?.trim() || '',
       ]
     );
+    swrCache.invalidatePrefix('aiVoice:');
     return this.getPublicConfig(comp, cat);
   }
 
@@ -268,146 +288,190 @@ export class AiVoiceService {
     return { whereSql: `WHERE ${conds.join(' AND ')}`, vals };
   }
 
+  private async getCachedRemoteOverview(creds: VoiceProviderCredentials) {
+    return swrCache.getOrRevalidate(
+      `aiVoice:remoteOverview:${creds.providerId}`,
+      () =>
+        getAdapterForProvider(creds.providerId)
+          .getOverview(creds)
+          .catch(() => ({ connected: false, analytics: { credits: null } as any, phoneNumbers: [] })),
+      AI_VOICE_SLOW_SWR_OPTIONS
+    );
+  }
+
+  private async getCachedRemoteAgents(creds: VoiceProviderCredentials) {
+    return swrCache.getOrRevalidate(
+      `aiVoice:remoteAgents:${creds.providerId}`,
+      () => getAdapterForProvider(creds.providerId).listAgents(creds).catch(() => []),
+      AI_VOICE_SLOW_SWR_OPTIONS
+    );
+  }
+
+  private async getCachedRemoteCampaigns(creds: VoiceProviderCredentials) {
+    return swrCache.getOrRevalidate(
+      `aiVoice:remoteCampaigns:${creds.providerId}`,
+      () => getAdapterForProvider(creds.providerId).listCampaigns(creds).catch(() => []),
+      AI_VOICE_SWR_OPTIONS
+    );
+  }
+
+  private async getCachedRemoteKb(creds: VoiceProviderCredentials) {
+    return swrCache.getOrRevalidate(
+      `aiVoice:remoteKb:${creds.providerId}`,
+      () => getAdapterForProvider(creds.providerId).listKnowledgeBase(creds).catch(() => []),
+      AI_VOICE_SLOW_SWR_OPTIONS
+    );
+  }
+
+  private async getCachedRemoteCalls(creds: VoiceProviderCredentials) {
+    return swrCache.getOrRevalidate(
+      `aiVoice:remoteCalls:${creds.providerId}`,
+      () => getAdapterForProvider(creds.providerId).listCalls(creds, 100).catch(() => []),
+      { freshMs: 12_000, staleMs: 120_000 }
+    );
+  }
+
   /**
-   * 100% Honest LeadPulse Overview:
-   * - Queue & Failures come strictly from OUR workspace PostgreSQL table (read-only)
-   * - AI Calls Placed / Connected / Recovered come strictly from OUR PostgreSQL ai_call_* columns (0 until dialed!)
-   * - Zero external AiTeleMate 32/16/7/2 telemetry pulled!
+   * Instant SWR-cached LeadPulse Overview (PostgreSQL + cached AiTeleMate credits/lines).
+   * Call sync runs asynchronously in background without blocking UI render.
    */
   async getOverview(companyCode?: string, categoryCode?: string, startDate?: string, endDate?: string) {
     await this.ensureTables();
     const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
-    await this.syncCallsIfStale(comp, cat);
-    const ws = resolveWorkspaceTables(comp, cat);
-    const { whereSql, vals } = this.buildDateFilter(startDate, endDate);
+    void this.syncCallsIfStale(comp, cat);
+    const cacheKey = `aiVoice:overview:${comp}:${cat}:${startDate || ''}:${endDate || ''}`;
+    return swrCache.getOrRevalidate(
+      cacheKey,
+      async () => {
+        const ws = resolveWorkspaceTables(comp, cat);
+        const { whereSql, vals } = this.buildDateFilter(startDate, endDate);
+        const creds = await this.resolveCredentials(comp, cat);
 
-    const [aggRes, dailyRes, reasonsRes, queueRes, localCountsRes] = await Promise.all([
-      pool.query(
-        `SELECT
-          count(*)::int AS total_journeys,
-          count(*) FILTER (WHERE final_status = 'FAILED')::int AS failed_queue,
-          count(*) FILTER (WHERE final_status = 'FAILED' AND (ai_call_status IS NULL OR ai_call_status = 'NOT_CALLED'))::int AS uncalled_failed,
-          coalesce(sum(failed_attempts_count) FILTER (WHERE final_status = 'FAILED'), 0)::int AS failed_attempts_sum,
-          coalesce(sum(ai_call_attempts), 0)::int AS ai_calls_placed,
-          count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status <> 'INBOUND')::int AS outbound_calls,
-          count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status = 'INBOUND')::int AS inbound_calls,
-          coalesce(avg(ai_call_duration_sec) FILTER (WHERE ai_call_duration_sec > 0), 0)::int AS avg_duration_sec,
-          count(*) FILTER (WHERE ai_call_status IN ('CONNECTED', 'RECOVERED_BY_AI'))::int AS ai_connected,
-          count(*) FILTER (WHERE ai_call_status = 'RECOVERED_BY_AI')::int AS ai_recovered_count,
-          coalesce(sum(ai_recovered_revenue_inr), 0)::numeric AS ai_recovered_inr,
-          count(*) FILTER (WHERE ai_recovery_link_sent = TRUE)::int AS wa_links_sent,
-          count(*) FILTER (WHERE lower(coalesce(ai_lead_category,'')) = 'hot')::int AS hot_leads,
-          count(*) FILTER (WHERE lower(coalesce(ai_lead_category,'')) = 'warm')::int AS warm_leads,
-          count(*) FILTER (WHERE lower(coalesce(ai_lead_category,'')) = 'cold')::int AS cold_leads,
-          count(*) FILTER (WHERE lower(coalesce(ai_sentiment,'')) = 'positive')::int AS positive_sentiment,
-          count(*) FILTER (WHERE lower(coalesce(ai_sentiment,'')) = 'neutral')::int AS neutral_sentiment,
-          count(*) FILTER (WHERE lower(coalesce(ai_sentiment,'')) = 'negative')::int AS negative_sentiment,
-          count(*) FILTER (WHERE final_status = 'CAPTURED')::int AS captured_count
-        FROM ${ws.journeysTable} ${whereSql}`,
-        vals
-      ),
-      pool.query(
-        `SELECT
-          to_char(last_attempt_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS day_key,
-          to_char(last_attempt_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon') AS day_label,
-          count(*) FILTER (WHERE final_status = 'FAILED')::int AS failed_leads,
-          (count(*) FILTER (WHERE final_status = 'FAILED') * ${ws.defaultFailedTicketInr})::numeric AS failed_pool_inr,
-          coalesce(sum(ai_call_attempts), 0)::int AS ai_calls,
-          count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status <> 'INBOUND')::int AS outbound_calls,
-          count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status = 'INBOUND')::int AS inbound_calls,
-          coalesce(sum(ai_recovered_revenue_inr), 0)::numeric AS ai_recovered_inr
-        FROM ${ws.journeysTable} ${whereSql} AND last_attempt_at IS NOT NULL
-        GROUP BY 1, 2
-        ORDER BY 1 ASC`,
-        vals
-      ),
-      pool.query(
-        `SELECT
-          coalesce(NULLIF(trim(last_failure_reason), ''), 'Checkout Abandoned / Bank Timeout') AS reason,
-          count(*)::int AS cnt
-        FROM ${ws.journeysTable} ${whereSql} AND final_status = 'FAILED'
-        GROUP BY 1
-        ORDER BY cnt DESC
-        LIMIT 6`,
-        vals
-      ),
-      pool.query(
-        `SELECT *
-         FROM ${ws.journeysTable} ${whereSql} AND final_status = 'FAILED'
-         ORDER BY last_attempt_at DESC NULLS LAST
-         LIMIT 8`,
-        vals
-      ),
-      pool.query(
-        `SELECT
-          (SELECT count(*)::int FROM ai_voice_local_campaigns WHERE company_code = $1 AND category_code = $2) AS campaigns_count,
-          (SELECT count(*)::int FROM ai_voice_local_agents WHERE company_code = $1 AND category_code = $2) AS agents_count,
-          (SELECT count(*)::int FROM ai_voice_local_kb WHERE company_code = $1 AND category_code = $2) AS kb_count`,
-        [comp, cat]
-      ),
-    ]);
+        // Fetch remote AiTeleMate cache & consolidated PG stats cleanly (max 2 concurrent DB queries to protect Supabase Session Pooler)
+        const [aggRes, dailyRes, remoteOv] = await Promise.all([
+          pool.query(
+            `SELECT
+              count(*)::int AS total_journeys,
+              count(*) FILTER (WHERE final_status = 'FAILED')::int AS failed_queue,
+              count(*) FILTER (WHERE final_status = 'FAILED' AND (ai_call_status IS NULL OR ai_call_status = 'NOT_CALLED'))::int AS uncalled_failed,
+              coalesce(sum(failed_attempts_count) FILTER (WHERE final_status = 'FAILED'), 0)::int AS failed_attempts_sum,
+              coalesce(sum(ai_call_attempts), 0)::int AS ai_calls_placed,
+              count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status <> 'INBOUND')::int AS outbound_calls,
+              count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status = 'INBOUND')::int AS inbound_calls,
+              coalesce(avg(ai_call_duration_sec) FILTER (WHERE ai_call_duration_sec > 0), 0)::int AS avg_duration_sec,
+              count(*) FILTER (WHERE ai_call_status IN ('CONNECTED', 'RECOVERED_BY_AI'))::int AS ai_connected,
+              count(*) FILTER (WHERE ai_call_status = 'RECOVERED_BY_AI')::int AS ai_recovered_count,
+              coalesce(sum(ai_recovered_revenue_inr), 0)::numeric AS ai_recovered_inr,
+              count(*) FILTER (WHERE ai_recovery_link_sent = TRUE)::int AS wa_links_sent,
+              count(*) FILTER (WHERE lower(coalesce(ai_lead_category,'')) = 'hot')::int AS hot_leads,
+              count(*) FILTER (WHERE lower(coalesce(ai_lead_category,'')) = 'warm')::int AS warm_leads,
+              count(*) FILTER (WHERE lower(coalesce(ai_lead_category,'')) = 'cold')::int AS cold_leads,
+              count(*) FILTER (WHERE lower(coalesce(ai_sentiment,'')) = 'positive')::int AS positive_sentiment,
+              count(*) FILTER (WHERE lower(coalesce(ai_sentiment,'')) = 'neutral')::int AS neutral_sentiment,
+              count(*) FILTER (WHERE lower(coalesce(ai_sentiment,'')) = 'negative')::int AS negative_sentiment,
+              count(*) FILTER (WHERE final_status = 'CAPTURED')::int AS captured_count,
+              (SELECT count(*)::int FROM ai_voice_local_campaigns WHERE company_code = $${vals.length + 1} AND category_code = $${vals.length + 2}) AS campaigns_count,
+              (SELECT count(*)::int FROM ai_voice_local_agents WHERE company_code = $${vals.length + 1} AND category_code = $${vals.length + 2}) AS agents_count,
+              (SELECT count(*)::int FROM ai_voice_local_kb WHERE company_code = $${vals.length + 1} AND category_code = $${vals.length + 2}) AS kb_count
+            FROM ${ws.journeysTable} ${whereSql}`,
+            [...vals, comp, cat]
+          ),
+          pool.query(
+            `SELECT
+              to_char(last_attempt_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS day_key,
+              to_char(last_attempt_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon') AS day_label,
+              count(*) FILTER (WHERE final_status = 'FAILED')::int AS failed_leads,
+              (count(*) FILTER (WHERE final_status = 'FAILED') * ${ws.defaultFailedTicketInr})::numeric AS failed_pool_inr,
+              coalesce(sum(ai_call_attempts), 0)::int AS ai_calls,
+              count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status <> 'INBOUND')::int AS outbound_calls,
+              count(*) FILTER (WHERE ai_call_attempts > 0 AND ai_call_status = 'INBOUND')::int AS inbound_calls,
+              coalesce(sum(ai_recovered_revenue_inr), 0)::numeric AS ai_recovered_inr
+            FROM ${ws.journeysTable} ${whereSql} AND last_attempt_at IS NOT NULL
+            GROUP BY 1, 2
+            ORDER BY 1 ASC`,
+            vals
+          ),
+          this.getCachedRemoteOverview(creds),
+        ]);
 
-    const a = aggRes.rows[0] || {};
-    const lc = localCountsRes.rows[0] || {};
-    const failedQueue = Number(a.failed_queue || 0);
-    const recoverablePoolInr = failedQueue * ws.defaultFailedTicketInr;
-    const creds = await this.resolveCredentials(comp, cat);
-    const remoteOv = await getAdapterForProvider(creds.providerId).getOverview(creds).catch(() => ({
-      connected: false,
-      analytics: { credits: null } as any,
-      phoneNumbers: [],
-    }));
+        const [reasonsRes, queueRes] = await Promise.all([
+          pool.query(
+            `SELECT
+              coalesce(NULLIF(trim(last_failure_reason), ''), 'Checkout Abandoned / Bank Timeout') AS reason,
+              count(*)::int AS cnt
+            FROM ${ws.journeysTable} ${whereSql} AND final_status = 'FAILED'
+            GROUP BY 1
+            ORDER BY cnt DESC
+            LIMIT 6`,
+            vals
+          ),
+          pool.query(
+            `SELECT id, customer_name, phone_number, landing_funnel, final_status, last_failure_reason,
+                    meta_campaign_name, ai_call_status, total_captured_revenue_inr, attempts_timeline
+             FROM ${ws.journeysTable} ${whereSql} AND final_status = 'FAILED'
+             ORDER BY last_attempt_at DESC NULLS LAST
+             LIMIT 8`,
+            vals
+          ),
+        ]);
 
-    return {
-      provider: {
-        ...(await this.getPublicConfig(comp, cat)),
-        connected: Boolean(remoteOv.connected),
-        credits: remoteOv.analytics?.credits ?? null,
-        phoneNumbers: remoteOv.phoneNumbers || [],
+        const a = aggRes.rows[0] || {};
+        const failedQueue = Number(a.failed_queue || 0);
+        const recoverablePoolInr = failedQueue * ws.defaultFailedTicketInr;
+
+        return {
+          provider: {
+            ...this.toPublicConfig(creds),
+            connected: Boolean(remoteOv.connected),
+            credits: remoteOv.analytics?.credits ?? null,
+            phoneNumbers: remoteOv.phoneNumbers || [],
+          },
+          workspace: { companyCode: comp, categoryCode: cat, table: ws.journeysTable, ticketInr: ws.defaultFailedTicketInr },
+          kpis: {
+            totalJourneys: Number(a.total_journeys || 0),
+            failedQueueCount: failedQueue,
+            uncalledFailedCount: Number(a.uncalled_failed || 0),
+            failedAttemptsSum: Number(a.failed_attempts_sum || 0),
+            recoverablePoolInr,
+            aiCallsPlaced: Number(a.ai_calls_placed || 0),
+            outboundCalls: Number(a.outbound_calls || 0),
+            inboundCalls: Number(a.inbound_calls || 0),
+            avgDurationSec: Number(a.avg_duration_sec || 0),
+            aiConnected: Number(a.ai_connected || 0),
+            aiRecoveredCount: Number(a.ai_recovered_count || 0),
+            aiRecoveredInr: Math.round(Number(a.ai_recovered_inr || 0)),
+            waLinksSent: Number(a.wa_links_sent || 0),
+            hotLeads: Number(a.hot_leads || 0),
+            warmLeads: Number(a.warm_leads || 0),
+            coldLeads: Number(a.cold_leads || 0),
+            positiveSentiment: Number(a.positive_sentiment || 0),
+            neutralSentiment: Number(a.neutral_sentiment || 0),
+            negativeSentiment: Number(a.negative_sentiment || 0),
+            capturedCount: Number(a.captured_count || 0),
+            campaignsCount: Number(a.campaigns_count || 0),
+            agentsCount: Number(a.agents_count || 0),
+            kbCount: Number(a.kb_count || 0),
+          },
+          dailySeries: dailyRes.rows.map((r: any) => ({
+            date: r.day_key,
+            dayLabel: r.day_label,
+            failedLeads: Number(r.failed_leads || 0),
+            failedPoolInr: Math.round(Number(r.failed_pool_inr || 0)),
+            aiCalls: Number(r.ai_calls || 0),
+            outboundCalls: Number(r.outbound_calls || 0),
+            inboundCalls: Number(r.inbound_calls || 0),
+            aiRecoveredInr: Math.round(Number(r.ai_recovered_inr || 0)),
+          })),
+          failureReasons: reasonsRes.rows.map((r: any) => ({
+            reason: r.reason,
+            count: Number(r.cnt || 0),
+            poolInr: Number(r.cnt || 0) * ws.defaultFailedTicketInr,
+          })),
+          topFailedQueue: queueRes.rows,
+        };
       },
-      workspace: { companyCode: comp, categoryCode: cat, table: ws.journeysTable, ticketInr: ws.defaultFailedTicketInr },
-      kpis: {
-        totalJourneys: Number(a.total_journeys || 0),
-        failedQueueCount: failedQueue,
-        uncalledFailedCount: Number(a.uncalled_failed || 0),
-        failedAttemptsSum: Number(a.failed_attempts_sum || 0),
-        recoverablePoolInr,
-        aiCallsPlaced: Number(a.ai_calls_placed || 0),
-        outboundCalls: Number(a.outbound_calls || 0),
-        inboundCalls: Number(a.inbound_calls || 0),
-        avgDurationSec: Number(a.avg_duration_sec || 0),
-        aiConnected: Number(a.ai_connected || 0),
-        aiRecoveredCount: Number(a.ai_recovered_count || 0),
-        aiRecoveredInr: Math.round(Number(a.ai_recovered_inr || 0)),
-        waLinksSent: Number(a.wa_links_sent || 0),
-        hotLeads: Number(a.hot_leads || 0),
-        warmLeads: Number(a.warm_leads || 0),
-        coldLeads: Number(a.cold_leads || 0),
-        positiveSentiment: Number(a.positive_sentiment || 0),
-        neutralSentiment: Number(a.neutral_sentiment || 0),
-        negativeSentiment: Number(a.negative_sentiment || 0),
-        capturedCount: Number(a.captured_count || 0),
-        campaignsCount: Number(lc.campaigns_count || 0),
-        agentsCount: Number(lc.agents_count || 0),
-        kbCount: Number(lc.kb_count || 0),
-      },
-      dailySeries: dailyRes.rows.map((r: any) => ({
-        date: r.day_key,
-        dayLabel: r.day_label,
-        failedLeads: Number(r.failed_leads || 0),
-        failedPoolInr: Math.round(Number(r.failed_pool_inr || 0)),
-        aiCalls: Number(r.ai_calls || 0),
-        outboundCalls: Number(r.outbound_calls || 0),
-        inboundCalls: Number(r.inbound_calls || 0),
-        aiRecoveredInr: Math.round(Number(r.ai_recovered_inr || 0)),
-      })),
-      failureReasons: reasonsRes.rows.map((r: any) => ({
-        reason: r.reason,
-        count: Number(r.cnt || 0),
-        poolInr: Number(r.cnt || 0) * ws.defaultFailedTicketInr,
-      })),
-      topFailedQueue: queueRes.rows,
-    };
+      AI_VOICE_SWR_OPTIONS
+    );
   }
 
   /**
@@ -495,59 +559,215 @@ export class AiVoiceService {
     };
   }
 
-  // Merges live AiTeleMate agents + local custom workspace agents seamlessly
+  // Merges SWR-cached AiTeleMate agents + local custom workspace agents seamlessly (<15ms after warm)
   async listAgents(companyCode?: string, categoryCode?: string) {
     await this.ensureTables();
     const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
-    const creds = await this.resolveCredentials(comp, cat);
-    const [remoteAgents, localRes] = await Promise.all([
-      getAdapterForProvider(creds.providerId).listAgents(creds).catch(() => []),
-      pool.query(
-        `SELECT * FROM ai_voice_local_agents WHERE company_code = $1 AND category_code = $2 ORDER BY created_at DESC`,
-        [comp, cat]
-      ),
-    ]);
+    return swrCache.getOrRevalidate(
+      `aiVoice:agents:${comp}:${cat}`,
+      async () => {
+        const creds = await this.resolveCredentials(comp, cat);
+        const [remoteAgents, localRes] = await Promise.all([
+          this.getCachedRemoteAgents(creds),
+          pool.query(
+            `SELECT * FROM ai_voice_local_agents WHERE company_code = $1 AND category_code = $2 ORDER BY created_at DESC`,
+            [comp, cat]
+          ),
+        ]);
 
-    const seen = new Set<string>();
-    const combined: any[] = [];
-    for (const r of remoteAgents) {
-      if (!r?.id || seen.has(r.id)) continue;
-      seen.add(r.id);
-      combined.push({
-        id: r.id,
-        name: r.name,
-        callType: r.callType || 'outbound',
-        useCase: r.useCase || 'AiTeleMate Agent',
-        prompt: r.prompt || '',
-        voiceLabel: r.voiceLabel || 'AiTeleMate Live',
-        status: r.status || 'active',
-        source: 'AITELEMATE',
-        createdAt: r.createdAt,
-      });
-    }
-    for (const r of localRes.rows) {
-      if (seen.has(r.id)) continue;
-      seen.add(r.id);
-      combined.push({
-        id: r.id,
-        name: r.name,
-        callType: r.call_type,
-        useCase: r.use_case,
-        prompt: r.prompt,
-        voiceLabel: r.voice_label,
-        status: r.status,
-        source: 'LOCAL',
-        createdAt: r.created_at,
-      });
-    }
-    return combined;
+        const localMap = new Map<string, any>();
+        for (const row of localRes.rows) localMap.set(String(row.id), row);
+
+        const seen = new Set<string>();
+        const combined: any[] = [];
+        for (const r of remoteAgents) {
+          if (!r?.id || seen.has(r.id)) continue;
+          seen.add(r.id);
+          const localRow = localMap.get(String(r.id));
+          combined.push({
+            id: r.id,
+            name: localRow?.name || r.name,
+            callType: localRow?.call_type || r.callType || 'outbound',
+            useCase: localRow?.use_case || r.useCase || 'AiTeleMate Agent',
+            prompt: localRow?.prompt || r.prompt || '',
+            voiceLabel: r.voiceLabel || localRow?.voice_label || 'AiTeleMate Live',
+            ttsVoice: localRow?.config_json?.ttsVoice || r.ttsVoice || null,
+            ttsLanguage: localRow?.config_json?.ttsLanguage || r.ttsLanguage || 'hi-IN',
+            status: r.status || 'active',
+            source: 'AITELEMATE',
+            origin: localRow ? 'LEADPULSE' : 'AITELEMATE',
+            createdAt: localRow?.created_at || r.createdAt,
+          });
+        }
+        for (const r of localRes.rows) {
+          if (seen.has(r.id)) continue;
+          seen.add(r.id);
+          combined.push({
+            id: r.id,
+            name: r.name,
+            callType: r.call_type,
+            useCase: r.use_case,
+            prompt: r.prompt,
+            voiceLabel: r.voice_label,
+            ttsVoice: r.config_json?.ttsVoice || null,
+            ttsLanguage: r.config_json?.ttsLanguage || 'hi-IN',
+            configJson: r.config_json || null,
+            status: r.status,
+            source: 'LOCAL',
+            origin: 'LEADPULSE',
+            createdAt: r.created_at,
+          });
+        }
+        return combined;
+      },
+      AI_VOICE_SLOW_SWR_OPTIONS
+    );
   }
 
-  async saveAgent(
-    companyCode: string | undefined,
-    categoryCode: string | undefined,
-    input: { id?: string; name: string; callType?: string; useCase?: string; prompt: string }
-  ) {
+  async getAgentOptions(companyCode?: string, categoryCode?: string) {
+    await this.ensureTables();
+    const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
+    return swrCache.getOrRevalidate(
+      `aiVoice:agentOptions:${comp}:${cat}`,
+      async () => {
+        const creds = await this.resolveCredentials(comp, cat);
+        const adapter = getAdapterForProvider(creds.providerId);
+        const [tools, knowledgeDocs, overview] = await Promise.all([
+          adapter.listTools ? adapter.listTools(creds).catch(() => []) : Promise.resolve([]),
+          this.listKnowledgeBase(comp, cat).catch(() => []),
+          this.getCachedRemoteOverview(creds),
+        ]);
+        return {
+          tools,
+          knowledgeDocs,
+          phoneNumbers: overview?.phoneNumbers || [],
+          voices: [
+            { id: 'aayan_hi_conversational', label: 'Aayan', lang: 'hi-IN' },
+            { id: 'aditya_hi_conversational', label: 'Aditya', lang: 'hi-IN' },
+            { id: 'amelia_en_conversational', label: 'Amelia', lang: 'en-IN' },
+            { id: 'amit_hi_conversational', label: 'Amit', lang: 'hi-IN' },
+            { id: 'anand_hi_conversational', label: 'Anand', lang: 'hi-IN' },
+            { id: 'arnab_bn_conversational', label: 'Arnab', lang: 'bn-IN' },
+            { id: 'ashutosh_hi_conversational', label: 'Ashutosh', lang: 'hi-IN' },
+            { id: 'bhavik_gu_conversational', label: 'Bhavik', lang: 'gu-IN' },
+            { id: 'chaitra_kn_conversational', label: 'Chaitra', lang: 'kn-IN' },
+            { id: 'chetan_hi_conversational', label: 'Chetan', lang: 'hi-IN' },
+            { id: 'dev_hi_conversational', label: 'Dev', lang: 'hi-IN' },
+            { id: 'deven_mr_conversational', label: 'Deven', lang: 'mr-IN' },
+            { id: 'ishita_mr_conversational', label: 'Ishita', lang: 'hi-IN' },
+            { id: 'kabir_hi_conversational', label: 'Kabir', lang: 'hi-IN' },
+            { id: 'kavitha_te_conversational', label: 'Kavitha', lang: 'te-IN' },
+            { id: 'kavya_hi_conversational', label: 'Kavya', lang: 'hi-IN' },
+            { id: 'manan_hi_conversational', label: 'Manan', lang: 'hi-IN' },
+            { id: 'mani_te_conversational', label: 'Mani', lang: 'te-IN' },
+            { id: 'mohit_hi_conversational', label: 'Mohit', lang: 'hi-IN' },
+            { id: 'nilesh_hi_conversational', label: 'Nilesh', lang: 'hi-IN' },
+            { id: 'pooja_hi_conversational', label: 'Pooja', lang: 'hi-IN' },
+            { id: 'rahul_hi_conversational', label: 'Rahul', lang: 'hi-IN' },
+            { id: 'ritu_hi_conversational', label: 'Ritu', lang: 'hi-IN' },
+            { id: 'roopa_hi_conversational', label: 'Roopa', lang: 'hi-IN' },
+            { id: 'sarika_hi_conversational', label: 'Sarika', lang: 'hi-IN' },
+            { id: 'shreya_hi_conversational', label: 'Shreya', lang: 'hi-IN' },
+            { id: 'simran_pa_conversational', label: 'Simran', lang: 'pa-IN' },
+            { id: 'sophia_en_conversational', label: 'Sophia', lang: 'en-IN' },
+            { id: 'sumit_hi_conversational', label: 'Sumit', lang: 'hi-IN' },
+            { id: 'tarun_hi_conversational', label: 'Tarun', lang: 'hi-IN' },
+            { id: 'zarina_hi_conversational', label: 'Zarina', lang: 'hi-IN' },
+          ],
+          languages: [
+            { code: 'hi-IN', label: 'Hindi' },
+            { code: 'en-IN', label: 'English' },
+            { code: 'pa-IN', label: 'Punjabi' },
+            { code: 'bn-IN', label: 'Bangla' },
+            { code: 'gu-IN', label: 'Gujarati' },
+            { code: 'kn-IN', label: 'Kannada' },
+            { code: 'mr-IN', label: 'Marathi' },
+            { code: 'te-IN', label: 'Telugu' },
+          ],
+          callTypes: [
+            { value: 'outbound', label: 'Outbound Calling Agent' },
+            { value: 'inbound', label: 'Inbound Support Agent' },
+          ],
+          useCases: [
+            'Failed Checkout Recovery',
+            'Promotional / Recovery Call',
+            'Payment Recovery & Upsell',
+            'Customer Support',
+            'Lead Qualification',
+            'Appointment Booking',
+          ],
+        };
+      },
+      AI_VOICE_SLOW_SWR_OPTIONS
+    );
+  }
+
+  async getAgentDetail(companyCode: string | undefined, categoryCode: string | undefined, agentId: string) {
+    await this.ensureTables();
+    const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
+    return swrCache.getOrRevalidate(
+      `aiVoice:agentDetail:${comp}:${cat}:${agentId}`,
+      async () => {
+        const creds = await this.resolveCredentials(comp, cat);
+        const adapter = getAdapterForProvider(creds.providerId);
+        const [remote, localRes] = await Promise.all([
+          adapter.getAgentDetail ? adapter.getAgentDetail(creds, agentId).catch(() => null) : Promise.resolve(null),
+          pool.query(`SELECT * FROM ai_voice_local_agents WHERE id = $1 LIMIT 1`, [agentId]),
+        ]);
+        const local = localRes.rows[0] || null;
+        const cfg = local?.config_json || {};
+        if (remote) {
+          return {
+            ...remote,
+            stages: remote.stages?.length ? remote.stages : cfg.stages || [],
+            nodes: remote.nodes?.length ? remote.nodes : cfg.workflowNodes || [],
+            edges: remote.edges?.length ? remote.edges : cfg.workflowEdges || [],
+            toolUuids: remote.toolUuids?.length ? remote.toolUuids : cfg.toolUuids || [],
+            documentUuids: remote.documentUuids?.length ? remote.documentUuids : cfg.documentUuids || [],
+            source: 'AITELEMATE',
+            origin: local ? 'LEADPULSE' : 'AITELEMATE',
+          };
+        }
+        if (local) {
+          return {
+            id: local.id,
+            name: local.name,
+            callType: local.call_type || 'outbound',
+            useCase: local.use_case || 'Customer Support',
+            prompt: local.prompt || '',
+            activityDescription: cfg.activityDescription || local.prompt || '',
+            globalPrompt: cfg.globalPrompt || '',
+            greetingType: cfg.greetingType || 'text',
+            greeting: cfg.greeting || '',
+            allowInterrupt: cfg.allowInterrupt !== false,
+            delayedStart: Boolean(cfg.delayedStart),
+            delayedStartDuration: Number(cfg.delayedStartDuration || 2),
+            endCallPrompt: cfg.endCallPrompt || '',
+            ttsVoice: cfg.ttsVoice || 'aditya_hi_conversational',
+            ttsLanguage: cfg.ttsLanguage || 'hi-IN',
+            ttsSpeed: cfg.ttsSpeed || '1',
+            maxCallDuration: Number(cfg.maxCallDuration || 300),
+            voicemailDetection: Boolean(cfg.voicemailDetection),
+            ambientNoiseEnabled: Boolean(cfg.ambientNoiseEnabled),
+            appointmentBooking: Boolean(cfg.appointmentBooking),
+            transferPhoneNumber: cfg.transferPhoneNumber || '',
+            businessPolicy: cfg.businessPolicy || '',
+            toolUuids: Array.isArray(cfg.toolUuids) ? cfg.toolUuids : [],
+            documentUuids: Array.isArray(cfg.documentUuids) ? cfg.documentUuids : [],
+            stages: Array.isArray(cfg.stages) ? cfg.stages : [],
+            nodes: Array.isArray(cfg.workflowNodes) ? cfg.workflowNodes : [],
+            edges: Array.isArray(cfg.workflowEdges) ? cfg.workflowEdges : [],
+            source: 'LOCAL',
+            origin: 'LEADPULSE',
+          };
+        }
+        return null;
+      },
+      AI_VOICE_SWR_OPTIONS
+    );
+  }
+
+  async saveAgent(companyCode: string | undefined, categoryCode: string | undefined, input: AgentFullConfigInput) {
     await this.ensureTables();
     const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
     const creds = await this.resolveCredentials(comp, cat);
@@ -555,18 +775,80 @@ export class AiVoiceService {
       .saveAgent(creds, input)
       .catch((e) => ({ ok: false, error: e?.message } as any));
 
-    const resolvedId = remoteRes?.ok && remoteRes?.agent?.id ? String(remoteRes.agent.id) : (input.id || `agent-${crypto.randomUUID().slice(0, 8)}`);
+    const resolvedId = remoteRes?.ok && remoteRes?.agent?.id ? String(remoteRes.agent.id) : input.id || `agent-${crypto.randomUUID().slice(0, 8)}`;
+    const configJson = {
+      activityDescription: input.activityDescription || input.prompt,
+      globalPrompt: input.globalPrompt || '',
+      ttsVoice: input.ttsVoice || 'ishita_mr_conversational',
+      ttsLanguage: input.ttsLanguage || 'hi-IN',
+      ttsSpeed: input.ttsSpeed || '1',
+      maxCallDuration: Number(input.maxCallDuration || 300),
+      voicemailDetection: Boolean(input.voicemailDetection),
+      ambientNoiseEnabled: Boolean(input.ambientNoiseEnabled),
+      greetingType: input.greetingType || 'text',
+      greeting: input.greeting || '',
+      allowInterrupt: input.allowInterrupt !== false,
+      delayedStart: Boolean(input.delayedStart),
+      delayedStartDuration: Number(input.delayedStartDuration || 2),
+      endCallPrompt: input.endCallPrompt || '',
+      businessPolicy: input.businessPolicy || '',
+      appointmentBooking: Boolean(input.appointmentBooking),
+      transferPhoneNumber: input.transferPhoneNumber || null,
+      toolUuids: input.toolUuids || [],
+      documentUuids: input.documentUuids || [],
+      stages: input.stages || [],
+      workflowNodes: input.workflowNodes || remoteRes?.agent?.nodes || [],
+      workflowEdges: input.workflowEdges || remoteRes?.agent?.edges || [],
+    };
     await pool.query(
-      `INSERT INTO ai_voice_local_agents (id, company_code, category_code, name, call_type, use_case, prompt, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+      `INSERT INTO ai_voice_local_agents (id, company_code, category_code, name, call_type, use_case, prompt, voice_label, config_json, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, NOW())
        ON CONFLICT (id) DO UPDATE SET
          name = EXCLUDED.name,
+         call_type = EXCLUDED.call_type,
          use_case = EXCLUDED.use_case,
          prompt = EXCLUDED.prompt,
+         voice_label = EXCLUDED.voice_label,
+         config_json = EXCLUDED.config_json,
          updated_at = NOW()`,
-      [resolvedId, comp, cat, input.name, input.callType || 'outbound', input.useCase || 'Campaign Call Agent', input.prompt]
+      [
+        resolvedId,
+        comp,
+        cat,
+        input.name,
+        input.callType || 'outbound',
+        input.useCase || 'Campaign Call Agent',
+        input.prompt,
+        input.ttsVoice || 'aditya_hi_conversational',
+        JSON.stringify(configJson),
+      ]
     );
-    return { ok: true, id: resolvedId, syncedToProvider: Boolean(remoteRes?.ok), providerError: remoteRes?.error || null };
+    swrCache.invalidatePrefix('aiVoice:agents:');
+    swrCache.invalidatePrefix('aiVoice:remoteAgents:');
+    swrCache.invalidatePrefix('aiVoice:agentDetail:');
+    swrCache.invalidatePrefix('aiVoice:overview:');
+    return {
+      ok: true,
+      id: resolvedId,
+      agent: remoteRes?.agent || { id: resolvedId, ...input, nodes: configJson.workflowNodes, edges: configJson.workflowEdges },
+      syncedToProvider: Boolean(remoteRes?.ok),
+      providerError: remoteRes?.error || null,
+    };
+  }
+
+  async deleteAgent(companyCode: string | undefined, categoryCode: string | undefined, agentId: string) {
+    await this.ensureTables();
+    const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
+    const creds = await this.resolveCredentials(comp, cat);
+    const adapter = getAdapterForProvider(creds.providerId);
+    if (adapter.deleteAgent) {
+      await adapter.deleteAgent(creds, agentId).catch(() => null);
+    }
+    await pool.query(`DELETE FROM ai_voice_local_agents WHERE id = $1`, [agentId]);
+    swrCache.invalidatePrefix('aiVoice:agents:');
+    swrCache.invalidatePrefix('aiVoice:remoteAgents:');
+    swrCache.invalidatePrefix('aiVoice:agentDetail:');
+    return { ok: true };
   }
 
   async previewCampaignAudience(opts: {
@@ -708,23 +990,28 @@ export class AiVoiceService {
   async listCampaigns(companyCode?: string, categoryCode?: string) {
     await this.ensureTables();
     const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
-    const creds = await this.resolveCredentials(comp, cat);
-    const adapter = getAdapterForProvider(creds.providerId);
-    const [remoteCampaigns, ovData, localRes] = await Promise.all([
-      adapter.listCampaigns(creds).catch(() => []),
-      adapter.getOverview(creds).catch(() => ({ connected: false, analytics: { credits: null }, phoneNumbers: [] })),
-      pool.query(
-        `SELECT * FROM ai_voice_local_campaigns WHERE company_code = $1 AND category_code = $2 ORDER BY created_at DESC LIMIT 60`,
-        [comp, cat]
-      ),
-    ]);
-    return {
-      remote: remoteCampaigns,
-      local: localRes.rows,
-      phoneNumbers: ovData.phoneNumbers || [],
-      credits: ovData.analytics?.credits ?? null,
-      connected: Boolean(ovData.connected),
-    };
+    return swrCache.getOrRevalidate(
+      `aiVoice:campaigns:${comp}:${cat}`,
+      async () => {
+        const creds = await this.resolveCredentials(comp, cat);
+        const [remoteCampaigns, ovData, localRes] = await Promise.all([
+          this.getCachedRemoteCampaigns(creds),
+          this.getCachedRemoteOverview(creds),
+          pool.query(
+            `SELECT * FROM ai_voice_local_campaigns WHERE company_code = $1 AND category_code = $2 ORDER BY created_at DESC LIMIT 60`,
+            [comp, cat]
+          ),
+        ]);
+        return {
+          remote: remoteCampaigns,
+          local: localRes.rows,
+          phoneNumbers: ovData.phoneNumbers || [],
+          credits: ovData.analytics?.credits ?? null,
+          connected: Boolean(ovData.connected),
+        };
+      },
+      AI_VOICE_SWR_OPTIONS
+    );
   }
 
   async launchCampaign(input: {
@@ -811,6 +1098,8 @@ export class AiVoiceService {
           dedupedContacts.length,
         ]
       );
+      swrCache.invalidatePrefix('aiVoice:campaigns:');
+      swrCache.invalidatePrefix('aiVoice:overview:');
       return {
         ok: true,
         draft: true,
@@ -892,6 +1181,10 @@ export class AiVoiceService {
       ).catch(() => null);
     }
 
+    swrCache.invalidatePrefix('aiVoice:campaigns:');
+    swrCache.invalidatePrefix('aiVoice:overview:');
+    swrCache.invalidatePrefix('aiVoice:remoteCalls:');
+
     return {
       ok: result.dispatchedCount > 0,
       simulated: creds.providerId === 'MOCK_DUMMY',
@@ -941,42 +1234,50 @@ export class AiVoiceService {
   async deleteCampaign(campaignId: string) {
     await this.ensureTables();
     await pool.query(`DELETE FROM ai_voice_local_campaigns WHERE id = $1`, [campaignId]);
+    swrCache.invalidatePrefix('aiVoice:campaigns:');
+    swrCache.invalidatePrefix('aiVoice:overview:');
     return { ok: true };
   }
 
   async listKnowledgeBase(companyCode?: string, categoryCode?: string) {
     await this.ensureTables();
     const { comp, cat } = this.normalizeScope(companyCode, categoryCode);
-    const creds = await this.resolveCredentials(comp, cat);
-    const [remoteDocs, localRes] = await Promise.all([
-      getAdapterForProvider(creds.providerId).listKnowledgeBase(creds).catch(() => []),
-      pool.query(
-        `SELECT * FROM ai_voice_local_kb WHERE company_code = $1 AND category_code = $2 ORDER BY created_at DESC`,
-        [comp, cat]
-      ),
-    ]);
-    const seen = new Set<string>();
-    const combined: any[] = [];
-    for (const d of remoteDocs) {
-      if (!d?.id || seen.has(d.id)) continue;
-      seen.add(d.id);
-      combined.push({ ...d, source: 'AITELEMATE' });
-    }
-    for (const r of localRes.rows) {
-      if (seen.has(r.id)) continue;
-      seen.add(r.id);
-      combined.push({
-        id: r.id,
-        name: r.title,
-        sourceUrl: r.source_url,
-        content: r.content,
-        status: r.status,
-        vectorChunks: Number(r.chunks_count || 1),
-        source: 'LOCAL',
-        createdAt: r.created_at,
-      });
-    }
-    return combined;
+    return swrCache.getOrRevalidate(
+      `aiVoice:kb:${comp}:${cat}`,
+      async () => {
+        const creds = await this.resolveCredentials(comp, cat);
+        const [remoteDocs, localRes] = await Promise.all([
+          this.getCachedRemoteKb(creds),
+          pool.query(
+            `SELECT * FROM ai_voice_local_kb WHERE company_code = $1 AND category_code = $2 ORDER BY created_at DESC`,
+            [comp, cat]
+          ),
+        ]);
+        const seen = new Set<string>();
+        const combined: any[] = [];
+        for (const d of remoteDocs) {
+          if (!d?.id || seen.has(d.id)) continue;
+          seen.add(d.id);
+          combined.push({ ...d, source: 'AITELEMATE' });
+        }
+        for (const r of localRes.rows) {
+          if (seen.has(r.id)) continue;
+          seen.add(r.id);
+          combined.push({
+            id: r.id,
+            name: r.title,
+            sourceUrl: r.source_url,
+            content: r.content,
+            status: r.status,
+            vectorChunks: Number(r.chunks_count || 1),
+            source: 'LOCAL',
+            createdAt: r.created_at,
+          });
+        }
+        return combined;
+      },
+      AI_VOICE_SLOW_SWR_OPTIONS
+    );
   }
 
   async addKnowledge(
@@ -998,6 +1299,9 @@ export class AiVoiceService {
        ON CONFLICT (id) DO NOTHING`,
       [id, comp, cat, input.title, input.url || null, input.content || null, chunks]
     );
+    swrCache.invalidatePrefix('aiVoice:kb:');
+    swrCache.invalidatePrefix('aiVoice:remoteKb:');
+    swrCache.invalidatePrefix('aiVoice:overview:');
     return { ok: true, id, syncedToProvider: Boolean(remoteRes?.ok) };
   }
 
@@ -1023,7 +1327,7 @@ export class AiVoiceService {
       };
     }
 
-    const calls = await getAdapterForProvider(creds.providerId).listCalls(creds, 100);
+    const calls = await this.getCachedRemoteCalls(creds);
     const groupedByPhone = new Map<string, typeof calls>();
     for (const c of calls) {
       const targetPhone = c.direction === 'inbound' ? c.fromNumber : c.toNumber;
@@ -1123,7 +1427,7 @@ export class AiVoiceService {
     let matchingCalls: any[] = [];
     if (d10.length >= 10) {
       const adapter = getAdapterForProvider(creds.providerId);
-      const allCalls = await adapter.listCalls(creds, 100).catch(() => []);
+      const allCalls = await this.getCachedRemoteCalls(creds);
       matchingCalls = allCalls
         .filter((c) => {
           const to10 = String(c.toNumber || '').replace(/\D/g, '').slice(-10);
@@ -1253,3 +1557,17 @@ export class AiVoiceService {
 }
 
 export const aiVoiceService = new AiVoiceService();
+
+// Sequential non-blocking warm-up 3s after boot so all AiTeleMate SWR caches respond in <15ms without spiking Supabase pool
+setTimeout(() => {
+  void aiVoiceService
+    .resolveCredentials('GLOBALINCH', 'VASTU_REPORT')
+    .then(async (creds) => {
+      if (!creds.apiKey) return;
+      await aiVoiceService.getOverview('GLOBALINCH', 'VASTU_REPORT').catch(() => null);
+      await aiVoiceService.listCampaigns('GLOBALINCH', 'VASTU_REPORT').catch(() => null);
+      await aiVoiceService.listAgents('GLOBALINCH', 'VASTU_REPORT').catch(() => null);
+      await aiVoiceService.listKnowledgeBase('GLOBALINCH', 'VASTU_REPORT').catch(() => null);
+    })
+    .catch(() => null);
+}, 3000);

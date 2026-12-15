@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutGrid,
   BarChart3,
@@ -113,6 +113,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     },
     {
+      id: 'ai-wa-suite',
+      group: 'AI WhatsApp Mate',
+      groupIcon: MessageSquare,
+      items: [
+        { id: 'wa-dashboard' as NavigationModule, label: 'WA Dashboard', icon: Bot },
+        { id: 'wa-accounts' as NavigationModule, label: 'WA Accounts (QR & API)', icon: ShieldCheck },
+        { id: 'wa-campaigns' as NavigationModule, label: 'WA Campaigns', icon: Megaphone },
+        { id: 'wa-agents' as NavigationModule, label: 'WA Bots, KB & Rules', icon: BookOpen },
+        { id: 'wa-crm' as NavigationModule, label: 'WA CRM & Inbox', icon: Users },
+      ],
+    },
+    {
       id: 'system',
       group: 'System & Access',
       groupIcon: ShieldCheck,
@@ -133,6 +145,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const toggleGroup = (id: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  // Automatically expand parent group & scroll active menu item cleanly into view (e.g. clicking dashboard AI Queue card)
+  useEffect(() => {
+    const parentGroup = navGroups.find((g) => g.items.some((it) => it.id === activeModule));
+    if (parentGroup && collapsedGroups[parentGroup.id]) {
+      setCollapsedGroups((prev) => ({ ...prev, [parentGroup.id]: false }));
+    }
+    const timer = setTimeout(() => {
+      const el = document.getElementById(`sidebar-nav-${activeModule}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }
+    }, 65);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule]);
 
   return (
     <aside

@@ -16,6 +16,7 @@ import {
 import { verifyRazorpaySignature } from '../../utils/crypto';
 import { env } from '../../config/env';
 import { journeysService } from '../journeys/journeys.service';
+import { aiWhatsappService } from '../ai-whatsapp/ai-whatsapp.service';
 
 export interface WebhookProcessingResult {
   status: 'PROCESSED' | 'IGNORED_DUPLICATE' | 'INVALID_SIGNATURE' | 'FAILED';
@@ -176,6 +177,15 @@ export class RazorpayService {
         await journeysService.ingestRazorpayPaymentAndSync(paymentEntity).catch((e: any) =>
           console.warn('[Razorpay Webhook] Journey auto-merge warning:', e?.message)
         );
+        // Auto-attribute & dispatch WhatsApp Thank-You if customer was engaged by an AI WhatsApp Mate campaign
+        await aiWhatsappService
+          .handlePaymentCapturedNotification({
+            phone: customerPhone,
+            customerName: paymentEntity.notes?.customer_name || null,
+            amountInr: Number(amountPaise || 0) / 100,
+            paymentId: rzpPaymentId,
+          })
+          .catch(() => {});
 
         // Idempotency Step 2: Check if payment already exists in captured_payments
         const [existingCapture] = await db

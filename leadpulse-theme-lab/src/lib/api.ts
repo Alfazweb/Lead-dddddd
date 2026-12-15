@@ -1302,7 +1302,15 @@ export class ApiClient {
     return this.request(`/ai-voice/agents${this.aiVoiceQs()}`);
   }
 
-  async saveAiVoiceAgent(body: { id?: string; name: string; useCase?: string; prompt: string }): Promise<any> {
+  async getAiVoiceAgentOptions(): Promise<any> {
+    return this.request(`/ai-voice/agent-options${this.aiVoiceQs()}`);
+  }
+
+  async getAiVoiceAgentDetail(agentId: string): Promise<any> {
+    return this.request(`/ai-voice/agents/${encodeURIComponent(agentId)}${this.aiVoiceQs()}`);
+  }
+
+  async saveAiVoiceAgent(body: Record<string, any>): Promise<any> {
     return this.request('/ai-voice/agents', {
       method: 'POST',
       body: JSON.stringify({
@@ -1310,6 +1318,12 @@ export class ApiClient {
         categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
         ...body,
       }),
+    });
+  }
+
+  async deleteAiVoiceAgent(agentId: string): Promise<any> {
+    return this.request(`/ai-voice/agents/${encodeURIComponent(agentId)}${this.aiVoiceQs()}`, {
+      method: 'DELETE',
     });
   }
 
@@ -1399,6 +1413,154 @@ export class ApiClient {
         ...body,
       }),
     });
+  }
+
+  // ==================== AI WHATSAPP MATE SUITE ====================
+  async getAiWaOverview(params?: { startDate?: string; endDate?: string }): Promise<any> {
+    return this.request(`/ai-whatsapp/overview${this.aiVoiceQs(params)}`);
+  }
+
+  async getAiWaAgents(): Promise<any> {
+    return this.request(`/ai-whatsapp/agents${this.aiVoiceQs()}`);
+  }
+
+  async saveAiWaAgent(body: Record<string, any>): Promise<any> {
+    return this.request('/ai-whatsapp/agents', {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        ...body,
+      }),
+    });
+  }
+
+  async deleteAiWaAgent(agentId: string): Promise<any> {
+    return this.request(`/ai-whatsapp/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
+  }
+
+  async previewAiWaAudience(body: Record<string, any>): Promise<any> {
+    return this.request('/ai-whatsapp/campaigns/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        ...body,
+      }),
+    });
+  }
+
+  async getAiWaCampaigns(): Promise<any> {
+    return this.request(`/ai-whatsapp/campaigns${this.aiVoiceQs()}`);
+  }
+
+  async launchAiWaCampaign(body: Record<string, any>): Promise<any> {
+    return this.request('/ai-whatsapp/campaigns', {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        ...body,
+      }),
+    });
+  }
+
+  async launchDraftAiWaCampaign(campaignId: string): Promise<any> {
+    return this.request(`/ai-whatsapp/campaigns/${encodeURIComponent(campaignId)}/launch`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  async deleteAiWaCampaign(campaignId: string): Promise<any> {
+    return this.request(`/ai-whatsapp/campaigns/${encodeURIComponent(campaignId)}`, { method: 'DELETE' });
+  }
+
+  async getAiWaConversations(search?: string): Promise<any> {
+    return this.request(`/ai-whatsapp/conversations${this.aiVoiceQs({ search })}`);
+  }
+
+  async getAiWaMessages(phone: string): Promise<any> {
+    return this.request(`/ai-whatsapp/conversations/${encodeURIComponent(phone)}/messages${this.aiVoiceQs()}`);
+  }
+
+  async replyAiWaConversation(phone: string, message: string): Promise<any> {
+    return this.request(`/ai-whatsapp/conversations/${encodeURIComponent(phone)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        message,
+      }),
+    });
+  }
+
+  async setAiWaThreadHandoff(phone: string, handoffMode: 'AI_ACTIVE' | 'HUMAN_HANDOFF' | 'RESOLVED'): Promise<any> {
+    return this.request(`/ai-whatsapp/conversations/${encodeURIComponent(phone)}/handoff`, {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        handoffMode,
+      }),
+    });
+  }
+
+  async getAiWaAccounts(): Promise<any> {
+    return this.request(`/ai-whatsapp/accounts${this.aiVoiceQs()}`);
+  }
+
+  async saveAiWaAccount(body: Record<string, any>): Promise<any> {
+    return this.request('/ai-whatsapp/accounts', {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        ...body,
+      }),
+    });
+  }
+
+  async deleteAiWaAccount(accountId: string): Promise<any> {
+    return this.request(`/ai-whatsapp/accounts/${encodeURIComponent(accountId)}`, { method: 'DELETE' });
+  }
+
+  async getAiWaKnowledge(): Promise<any> {
+    return this.request(`/ai-whatsapp/knowledge${this.aiVoiceQs()}`);
+  }
+
+  async saveAiWaKnowledge(body: Record<string, any>): Promise<any> {
+    return this.request('/ai-whatsapp/knowledge', {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        ...body,
+      }),
+    });
+  }
+
+  async deleteAiWaKnowledge(id: string): Promise<any> {
+    return this.request(`/ai-whatsapp/knowledge/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async getAiWaRules(): Promise<any> {
+    return this.request(`/ai-whatsapp/rules${this.aiVoiceQs()}`);
+  }
+
+  async saveAiWaRule(body: Record<string, any>): Promise<any> {
+    return this.request('/ai-whatsapp/rules', {
+      method: 'POST',
+      body: JSON.stringify({
+        companyCode: this.workspaceCompany,
+        categoryCode: this.workspaceCategories[0] || this.workspaceCategory,
+        ...body,
+      }),
+    });
+  }
+
+  async deleteAiWaRule(id: string): Promise<any> {
+    return this.request(`/ai-whatsapp/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 }
 

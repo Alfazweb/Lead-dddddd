@@ -9,6 +9,7 @@ import { whatsappBaileysSessions } from '../../database/schema/index';
 import { env } from '../../config/env';
 import { whatsappAiService } from '../whatsapp-ai/whatsapp-ai.service';
 import { groqAgentService } from '../groq-agent/groq-agent.service';
+import { aiWhatsappService } from '../ai-whatsapp/ai-whatsapp.service';
 
 const PRIMARY_TENANT_ID = 'd3b07384-d113-4e00-a548-e8fa89b33a59';
 
@@ -424,6 +425,26 @@ export class BaileysService {
       content: displayContent,
     });
 
+    // First check if sender belongs to an active AI WhatsApp Mate outreach campaign (2-way customer recovery chat)
+    const waCampReply = await aiWhatsappService
+      .handleInboundCampaignReply({
+        phone: e164Phone,
+        senderName: msg.pushName || undefined,
+        incomingText: text,
+      })
+      .catch(() => ({ handled: false } as any));
+
+    if (waCampReply?.handled) {
+      if (waCampReply.reply) {
+        await this.sendTextMessage(tenantId, e164Phone, waCampReply.reply, {
+          senderType: 'AI_AGENT',
+          aiModel: waCampReply.model || 'wa-mate-groq',
+          senderName: msg.pushName || e164Phone,
+        });
+      }
+      return;
+    }
+
     // Check Groq Auto-Responder
     const aiResponse = await groqAgentService.generateInboundAutoReply({
       tenantId,
@@ -495,7 +516,17 @@ export class BaileysService {
   ) {
     const rt = this.getOrCreateRuntime(tenantId);
     if (!rt.socket || rt.status !== 'CONNECTED') {
-      throw new Error('WhatsApp Baileys is not connected. Please scan the QR code first.');
+      const credsPath = path.join(this.getAuthDir(tenantId), 'creds.json');
+      if (fs.existsSync(credsPath)) {
+        await this.connect(tenantId).catch(() => null);
+        const waitUntil = Date.now() + 5000;
+        while (Date.now() < waitUntil && rt.status !== 'CONNECTED') {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+      if (!rt.socket || rt.status !== 'CONNECTED') {
+        throw new Error('WhatsApp Baileys is not connected. Please scan the QR code first.');
+      }
     }
 
     const digits = this.normalizePhoneDigits(rawPhone);
@@ -505,12 +536,15 @@ export class BaileysService {
 
     let targetJid = `${digits}@s.whatsapp.net`;
     try {
-      const checkRes = await rt.socket.onWhatsApp(digits);
+      const checkRes: any = await Promise.race([
+        rt.socket.onWhatsApp(digits),
+        new Promise((resolve) => setTimeout(() => resolve(null), 900)),
+      ]);
       if (Array.isArray(checkRes) && checkRes[0]?.jid) {
         targetJid = checkRes[0].jid;
       }
     } catch {
-      // fallback to standard JID if onWhatsApp lookup fails transiently
+      // fallback to standard JID if onWhatsApp lookup fails or slows down
     }
 
     const sent = await rt.socket.sendMessage(targetJid, { text });
@@ -522,15 +556,17 @@ export class BaileysService {
     const e164Phone = `+${digits}`;
 
     if (!meta?.rawOnly) {
-      await whatsappAiService.ingestMessage({
-        externalConvoId: `wa_baileys_${digits}`,
-        senderPhone: e164Phone,
-        senderName: meta?.senderName || e164Phone,
-        senderType: meta?.senderType || 'SYSTEM',
-        messageType: 'text',
-        content: text,
-        aiModel: meta?.aiModel,
-      });
+      void whatsappAiService
+        .ingestMessage({
+          externalConvoId: `wa_baileys_${digits}`,
+          senderPhone: e164Phone,
+          senderName: meta?.senderName || e164Phone,
+          senderType: meta?.senderType || 'SYSTEM',
+          messageType: 'text',
+          content: text,
+          aiModel: meta?.aiModel,
+        })
+        .catch(() => null);
     }
 
     return {
@@ -608,18 +644,23 @@ export class BaileysService {
   async autoRestoreOnBoot() {
     try {
       await this.ensureTable();
-      const rows = await db
-        .select()
-        .from(whatsappBaileysSessions)
-        .where(eq(whatsappBaileysSessions.status, 'CONNECTED'));
-
+      const rows = await db.select().from(whatsappBaileysSessions);
+      const seen = new Set<string>();
       for (const row of rows) {
+        seen.add(row.tenantId);
         const credsPath = path.join(this.getAuthDir(row.tenantId), 'creds.json');
         if (fs.existsSync(credsPath)) {
           console.log(`[Baileys] Restoring WhatsApp session for tenant ${row.tenantId}...`);
           this.connect(row.tenantId).catch((err) =>
             console.warn('[Baileys Boot Restore Failed]:', err?.message)
           );
+        }
+      }
+      if (!seen.has(PRIMARY_TENANT_ID)) {
+        const fallbackCreds = path.join(this.getAuthDir(PRIMARY_TENANT_ID), 'creds.json');
+        if (fs.existsSync(fallbackCreds)) {
+          console.log(`[Baileys] Restoring primary WhatsApp session from disk...`);
+          this.connect(PRIMARY_TENANT_ID).catch(() => null);
         }
       }
     } catch (e: any) {
@@ -629,3 +670,7 @@ export class BaileysService {
 }
 
 export const baileysService = new BaileysService();
+aiWhatsappService.registerTransport({
+  getStatus: (tenantId) => baileysService.getStatus(tenantId),
+  sendTextMessage: (tenantId, rawPhone, text, meta) => baileysService.sendTextMessage(tenantId, rawPhone, text, meta),
+});
