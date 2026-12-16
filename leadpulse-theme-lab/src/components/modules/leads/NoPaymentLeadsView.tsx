@@ -66,8 +66,9 @@ export const NoPaymentLeadsView: React.FC = () => {
   const [selectedJourney, setSelectedJourney] = useState<CustomerJourneyItem | null>(null);
   const [noPayTab, setNoPayTab] = useState<NoPaymentQuickTabId>('ALL');
 
-  // Editable AI Calling timing only (WhatsApp triggers immediately based on Call outcome & link_sent status)
-  const [callDelayMin, setCallDelayMin] = useState<string>('4.5');
+  // Editable AI Calling timing (supports seconds down to 1s OR minutes; WhatsApp runs immediately post-call if no link sent)
+  const [callDelayVal, setCallDelayVal] = useState<string>('4.5');
+  const [callDelayUnit, setCallDelayUnit] = useState<'sec' | 'min'>('min');
   const [wallEnabled, setWallEnabled] = useState<boolean>(true);
   const [savingTiming, setSavingTiming] = useState(false);
   const [timingMsg, setTimingMsg] = useState<string | null>(null);
@@ -84,7 +85,19 @@ export const NoPaymentLeadsView: React.FC = () => {
     const res = await themeLabApi.getOutreachWall().catch(() => null);
     const cfg = res?.data?.config;
     if (cfg) {
-      setCallDelayMin(String(cfg.callDelayMinutes ?? 4.5));
+      const sec = Number(cfg.callDelaySeconds ?? Math.round((cfg.callDelayMinutes ?? 4.5) * 60));
+      if (sec < 60 || sec % 60 !== 0) {
+        if (sec < 60) {
+          setCallDelayUnit('sec');
+          setCallDelayVal(String(Math.max(1, Math.round(sec))));
+        } else {
+          setCallDelayUnit('min');
+          setCallDelayVal(String(Number((sec / 60).toFixed(2))));
+        }
+      } else {
+        setCallDelayUnit('min');
+        setCallDelayVal(String(Math.round(sec / 60)));
+      }
       setWallEnabled(cfg.wallEnabled !== false);
     }
   }, []);
@@ -131,7 +144,7 @@ export const NoPaymentLeadsView: React.FC = () => {
     void loadLeads();
     const timer = setInterval(() => {
       void loadLeads(true);
-    }, 5000);
+    }, 2500);
     return () => clearInterval(timer);
   }, [loadLeads]);
 
@@ -140,23 +153,36 @@ export const NoPaymentLeadsView: React.FC = () => {
     await loadLeads(true);
   };
 
-  const handleSaveTiming = async (customCall?: number) => {
+  const handleSaveTiming = async (overrideSec?: number) => {
     setSavingTiming(true);
     setTimingMsg(null);
     try {
-      const cVal = Math.max(0.1, Number(customCall ?? callDelayMin) || 4.5);
+      const rawNum = Number(callDelayVal) || 1;
+      const targetSec =
+        overrideSec !== undefined
+          ? Math.max(1, Math.round(overrideSec))
+          : Math.max(1, Math.round(callDelayUnit === 'sec' ? rawNum : rawNum * 60));
       const res = await themeLabApi.saveOutreachWall({
-        callDelayMinutes: cVal,
+        callDelaySeconds: targetSec,
+        callDelayMinutes: Number((targetSec / 60).toFixed(3)),
       });
-      if (res?.data) {
-        setCallDelayMin(String(res.data.callDelayMinutes));
+      const savedSec = Number(res?.data?.callDelaySeconds ?? targetSec);
+      if (savedSec < 60) {
+        setCallDelayUnit('sec');
+        setCallDelayVal(String(savedSec));
+      } else {
+        setCallDelayUnit('min');
+        setCallDelayVal(String(Number((savedSec / 60).toFixed(2))));
       }
-      setTimingMsg(`Saved (${cVal}m Call → Instant WA if no link)`);
-      await loadLeads();
+      const label = savedSec < 60 ? `${savedSec}s` : `${Number((savedSec / 60).toFixed(1))}m`;
+      setTimingMsg(`Saved (${label} Call -> Instant WA if no link)`);
+      await loadLeads(true);
     } finally {
       setSavingTiming(false);
     }
   };
+
+  const displayDelayLabel = callDelayUnit === 'sec' ? `${callDelayVal}s` : `${callDelayVal}m`;
 
   const journeySummaryCompat: JourneySummary = {
     totalJourneys: summary.total,
@@ -229,32 +255,70 @@ export const NoPaymentLeadsView: React.FC = () => {
               AI Calling Timing:
             </span>
             <label className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
-              <span className="font-semibold text-[#475569]">AI Call Delay (min):</span>
+              <span className="font-semibold text-[#475569]">AI Call Delay:</span>
               <input
                 type="number"
-                step="0.5"
-                min="0.1"
-                max="1440"
-                value={callDelayMin}
-                onChange={(e) => setCallDelayMin(e.target.value)}
+                step={callDelayUnit === 'sec' ? '1' : '0.5'}
+                min="1"
+                max="86400"
+                value={callDelayVal}
+                onChange={(e) => setCallDelayVal(e.target.value)}
                 className="w-16 px-2 py-0.5 rounded-lg border border-slate-200 bg-white font-mono font-bold text-[#0f172a]"
               />
+              <select
+                value={callDelayUnit}
+                onChange={(e) => {
+                  const nextU = e.target.value as 'sec' | 'min';
+                  const curN = Number(callDelayVal) || 1;
+                  if (nextU === 'sec' && callDelayUnit === 'min') setCallDelayVal(String(Math.max(1, Math.round(curN * 60))));
+                  if (nextU === 'min' && callDelayUnit === 'sec') setCallDelayVal(String(Number(Math.max(0.1, curN / 60).toFixed(2))));
+                  setCallDelayUnit(nextU);
+                }}
+                className="px-1.5 py-0.5 rounded-lg border border-slate-200 bg-white font-semibold text-[#334155] text-[11px]"
+              >
+                <option value="sec">Sec</option>
+                <option value="min">Min</option>
+              </select>
             </label>
             <button
               type="button"
               onClick={() => {
-                setCallDelayMin('1');
+                setCallDelayUnit('sec');
+                setCallDelayVal('1');
                 void handleSaveTiming(1);
               }}
-              className="px-2.5 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-[#6d28d9] font-semibold border border-purple-200/70"
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold border border-emerald-200/70"
             >
-              1m Quick Test
+              1s Instant
             </button>
             <button
               type="button"
               onClick={() => {
-                setCallDelayMin('4.5');
-                void handleSaveTiming(4.5);
+                setCallDelayUnit('sec');
+                setCallDelayVal('15');
+                void handleSaveTiming(15);
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-violet-50 hover:bg-violet-100 text-[#6d28d9] font-semibold border border-violet-200/70"
+            >
+              15s Fast
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCallDelayUnit('min');
+                setCallDelayVal('1');
+                void handleSaveTiming(60);
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-[#6d28d9] font-semibold border border-purple-200/70"
+            >
+              1m Quick
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCallDelayUnit('min');
+                setCallDelayVal('4.5');
+                void handleSaveTiming(270);
               }}
               className="px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-[#334155] font-semibold border border-slate-200"
             >
@@ -297,14 +361,14 @@ export const NoPaymentLeadsView: React.FC = () => {
 
         <div className="bg-white rounded-2xl p-4 border border-[#eef0f6] shadow-theme-card">
           <div className="flex items-center justify-between text-xs font-semibold text-[#64748b]">
-            <span>AI Calling Queue ({callDelayMin}m)</span>
+            <span>AI Calling Queue ({displayDelayLabel})</span>
             <PhoneCall className="w-4 h-4 text-[#6d28d9]" />
           </div>
           <div className="text-2xl font-bold text-[#0f172a] mt-1.5 tabular-nums">
             {summary.called}{' '}
             <span className="text-xs font-semibold text-[#64748b]">called · {summary.scheduledCalls} scheduled</span>
           </div>
-          <div className="text-[11px] text-[#64748b] mt-0.5">Auto-calls {callDelayMin}m after form fill</div>
+          <div className="text-[11px] text-[#64748b] mt-0.5">Auto-calls {displayDelayLabel} after form fill</div>
         </div>
 
         <div className="bg-white rounded-2xl p-4 border border-[#eef0f6] shadow-theme-card">

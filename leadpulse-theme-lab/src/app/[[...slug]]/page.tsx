@@ -788,7 +788,11 @@ export default function ThemeLabDashboardPage() {
                           <div className="mt-2.5 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11.5px] font-semibold bg-rose-50 text-rose-700 border border-rose-200/60 tabular-nums whitespace-nowrap">
                             <AnimatedNumber
                               prefix="₹"
-                              value={Number(summary.failedOnlyJourneys || 0) * (selectedCompany === 'VASTU_SHIKHAR' ? 97 : 1499)}
+                              value={Number(
+                                summary.aiTelematePipelineInr ||
+                                  Number(summary.failedOnlyJourneys || 0) *
+                                    (selectedVertical === 'PALMISTRY' ? 999 : selectedCompany === 'VASTU_SHIKHAR' ? 97 : 1499)
+                              )}
                               suffix=" Pool"
                               isLoading={isLoading && isWorkspaceWithLiveData}
                               hasError={hasBackendError}

@@ -243,6 +243,7 @@ export interface JourneySummary {
   aiCalledJourneys: number;
   aiRecoveredJourneys: number;
   refundedJourneys?: number;
+  aiTelematePipelineInr?: number;
   totalMetaSpendInr: number;
 }
 

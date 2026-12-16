@@ -514,10 +514,10 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
     setCrmPage(1);
     setCrmFilters((prev) => {
       if (tab === 'FAILED_UNCALLED') {
-        return { ...prev, quickTab: 'ALL', finalStatus: 'FAILED', aiCallStatus: 'NOT_CALLED', aiRecoveryLink: 'ALL', recoveredOnly: false, upgradeStatus: 'ALL' };
+        return { ...prev, quickTab: 'ALL', finalStatus: 'FAILED', aiCallStatus: 'ALL', aiRecoveryLink: 'ALL', recoveredOnly: false, upgradeStatus: 'ALL' };
       }
       if (tab === 'AI_CALLED') {
-        return { ...prev, quickTab: 'ALL', finalStatus: 'ALL', aiCallStatus: 'QUEUED,CONNECTED,PAYMENT_LINK_SENT,RECOVERED_BY_AI,NO_ANSWER', aiRecoveryLink: 'ALL', recoveredOnly: false, upgradeStatus: 'ALL' };
+        return { ...prev, quickTab: 'ALL', finalStatus: 'ALL', aiCallStatus: 'QUEUED,CONNECTED,PAYMENT_LINK_SENT,RECOVERED_BY_AI,NO_ANSWER,FOLLOW_UP,INBOUND', aiRecoveryLink: 'ALL', recoveredOnly: false, upgradeStatus: 'ALL' };
       }
       if (tab === 'AI_LINK_SENT') {
         return { ...prev, quickTab: 'ALL', finalStatus: 'ALL', aiCallStatus: 'ALL', aiRecoveryLink: 'SENT', recoveredOnly: false, upgradeStatus: 'ALL' };
@@ -629,46 +629,39 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
 
   const maxReasonCnt = Math.max(1, ...failureReasons.map((r: any) => r.count || 0));
 
-  // 1. Sleek Executive Ring Donut Chart for Inbound vs Outbound Outcomes (Cohesive LeadPulse Palette)
+  // 1. Sleek Executive Ring Donut Chart for Call Outcomes (Mutually Exclusive Slices = Total Calls)
   const outcomesChartOption: echarts.EChartsOption = useMemo(() => {
-    const out = Number(kpis.outboundCalls || 0);
-    const inc = Number(kpis.inboundCalls || 0);
+    const totalCalls = Number(kpis.aiCallsPlaced || 0);
     const conn = Number(kpis.aiConnected || 0);
-    const wa = Number(kpis.waLinksSent || 0);
-    const hasAny = out + inc + conn + wa > 0;
+    const rec = Math.min(conn, Number(kpis.aiRecoveredCount || 0));
+    const connPending = Math.max(0, conn - rec);
+    const noAnswer = Math.max(0, totalCalls - conn);
+    const hasAny = totalCalls > 0;
 
     const slices = [
       {
-        name: 'Outbound AI',
-        raw: out,
-        value: hasAny ? out : 1,
-        c1: '#7c3aed',
-        c2: '#5b21b6',
-        shadow: 'rgba(91, 33, 182, 0.22)',
-      },
-      {
-        name: 'Inbound Customer',
-        raw: inc,
-        value: hasAny ? inc : 1,
-        c1: '#6366f1',
-        c2: '#4338ca',
-        shadow: 'rgba(67, 56, 202, 0.22)',
-      },
-      {
-        name: 'Connected',
-        raw: conn,
-        value: hasAny ? conn : 1,
+        name: 'AI Recovered Paid',
+        raw: rec,
+        value: hasAny ? rec : 1,
         c1: '#10b981',
         c2: '#047857',
         shadow: 'rgba(4, 120, 87, 0.22)',
       },
       {
-        name: 'WA Link Sent',
-        raw: wa,
-        value: hasAny ? wa : 1,
+        name: 'Connected · Pending',
+        raw: connPending,
+        value: hasAny ? connPending : 1,
         c1: '#3b82f6',
         c2: '#1d4ed8',
         shadow: 'rgba(29, 78, 216, 0.22)',
+      },
+      {
+        name: 'No Answer → WA Handoff',
+        raw: noAnswer,
+        value: hasAny ? noAnswer : 1,
+        c1: '#7c3aed',
+        c2: '#5b21b6',
+        shadow: 'rgba(91, 33, 182, 0.22)',
       },
     ];
 
@@ -1008,13 +1001,20 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
               </div>
 
               <div className="space-y-4 my-4">
-                {[
-                  { label: 'Unrecovered Failed Queue', count: Number(kpis.failedQueueCount || 0), val: Number(kpis.recoverablePoolInr || 0), pct: 100, bar: 'from-rose-500 to-rose-400' },
-                  { label: 'Total Calls (Out + In)', count: Number(kpis.aiCallsPlaced || 0), val: Number(kpis.aiCallsPlaced || 0) * ticketInr, pct: kpis.failedQueueCount > 0 ? Math.min(100, Math.round(((kpis.aiCallsPlaced || 0) / kpis.failedQueueCount) * 100)) : 0, bar: 'from-violet-600 to-indigo-500' },
-                  { label: 'Connected Calls', count: Number(kpis.aiConnected || 0), val: Number(kpis.aiConnected || 0) * ticketInr, pct: kpis.failedQueueCount > 0 ? Math.min(100, Math.round(((kpis.aiConnected || 0) / kpis.failedQueueCount) * 100)) : 0, bar: 'from-sky-500 to-cyan-400' },
-                  { label: 'WhatsApp Payment Links', count: Number(kpis.waLinksSent || 0), val: Number(kpis.waLinksSent || 0) * ticketInr, pct: kpis.failedQueueCount > 0 ? Math.min(100, Math.round(((kpis.waLinksSent || 0) / kpis.failedQueueCount) * 100)) : 0, bar: 'from-amber-500 to-yellow-400' },
-                  { label: 'AI Recovered Buyers', count: Number(kpis.aiRecoveredCount || 0), val: Number(kpis.aiRecoveredInr || 0), pct: kpis.failedQueueCount > 0 ? Math.min(100, Math.round(((kpis.aiRecoveredCount || 0) / kpis.failedQueueCount) * 100)) : 0, bar: 'from-emerald-500 to-teal-400' },
-                ].map((stage) => (
+                {(() => {
+                  const baseCount = Math.max(
+                    1,
+                    Number(kpis.aiCallsPlaced || 0) + Number(kpis.uncalledFailedCount || 0),
+                    Number(kpis.failedQueueCount || 0)
+                  );
+                  const stages = [
+                    { label: 'Total AI Calls (Out + In)', count: Number(kpis.aiCallsPlaced || 0), val: Number(kpis.aiCallsPlaced || 0) * ticketInr, pct: kpis.aiCallsPlaced > 0 ? Math.min(100, Math.round(((kpis.aiCallsPlaced || 0) / baseCount) * 100)) : 0, bar: 'from-violet-600 to-indigo-500' },
+                    { label: 'Connected Calls', count: Number(kpis.aiConnected || 0), val: Number(kpis.aiConnected || 0) * ticketInr, pct: Math.min(100, Math.round(((kpis.aiConnected || 0) / baseCount) * 100)), bar: 'from-sky-500 to-cyan-400' },
+                    { label: 'Voice WA Payment Links', count: Number(kpis.waLinksSent || 0), val: Number(kpis.waLinksSent || 0) * ticketInr, pct: Math.min(100, Math.round(((kpis.waLinksSent || 0) / baseCount) * 100)), bar: 'from-amber-500 to-yellow-400' },
+                    { label: 'AI Recovered Buyers', count: Number(kpis.aiRecoveredCount || 0), val: Number(kpis.aiRecoveredInr || 0), pct: Math.min(100, Math.round(((kpis.aiRecoveredCount || 0) / baseCount) * 100)), bar: 'from-emerald-500 to-teal-400' },
+                    { label: 'Remaining Failed Queue', count: Number(kpis.failedQueueCount || 0), val: Number(kpis.recoverablePoolInr || 0), pct: Math.min(100, Math.round(((kpis.failedQueueCount || 0) / baseCount) * 100)), bar: 'from-rose-500 to-rose-400' },
+                  ];
+                  return stages.map((stage) => (
                   <div key={stage.label} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs font-semibold">
                       <span className="text-[#1e1b4b]">{stage.label}</span>
@@ -1027,7 +1027,8 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
                       <div className={`h-full rounded-full bg-gradient-to-r ${stage.bar} transition-all duration-700`} style={{ width: `${Math.max(stage.count > 0 ? 4 : 0, stage.pct)}%` }} />
                     </div>
                   </div>
-                ))}
+                ));
+                })()}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold">
@@ -1296,18 +1297,18 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
                   <span className="w-6 h-6 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
                     <Bot className="w-3.5 h-3.5" />
                   </span>
-                  AI Calling Target Queue
+                  Recovery Leads Queue
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 text-[11px] font-semibold tabular-nums">
                   ₹{Number(kpis.recoverablePoolInr || 0).toLocaleString('en-IN')} Pool
                 </span>
               </div>
               <div className="mt-3 text-[28px] leading-none font-bold tabular-nums tracking-[-0.02em] text-rose-600">
-                {Number(kpis.uncalledFailedCount ?? kpis.failedQueueCount ?? 0).toLocaleString('en-IN')}{' '}
+                {Number(kpis.failedQueueCount ?? 0).toLocaleString('en-IN')}{' '}
                 <span className="text-sm font-semibold text-[#475569]">Leads</span>
               </div>
               <div className="mt-3 flex items-center justify-between text-[11.5px] text-[#475569] tabular-nums">
-                <span>Not Called Yet · Ready for AI</span>
+                <span>{Number(kpis.uncalledFailedCount || 0) > 0 ? `${kpis.uncalledFailedCount} Uncalled Ready` : 'Failed Recovery Queue'}</span>
                 <span className="font-medium text-rose-600">Filter Queue →</span>
               </div>
             </button>
@@ -1403,12 +1404,12 @@ export const AiTelemateSuiteView: React.FC<AiTelemateSuiteViewProps> = ({ initia
             aiActiveTab={aiQuickTab}
             onAiTabChange={handleAiQuickTabChange}
             aiCounts={{
-              failedUncalled: Number(kpis.uncalledFailedCount ?? kpis.failedQueueCount ?? 0),
-              all: Number(crmSummary.totalJourneys || 0),
+              failedUncalled: Number(kpis.failedQueueCount ?? 0),
+              all: Number(kpis.totalJourneys || crmSummary.totalJourneys || 0),
               aiCalled: Number(kpis.aiCallsPlaced || 0),
               waLinkSent: Number(kpis.waLinksSent || 0),
               aiRecovered: Number(kpis.aiRecoveredCount || 0),
-              directPaid: Number(crmSummary.capturedJourneys || 0),
+              directPaid: Number(kpis.capturedCount || crmSummary.capturedJourneys || 0),
             }}
             filters={crmFilters}
             onChange={setCrmFilters}

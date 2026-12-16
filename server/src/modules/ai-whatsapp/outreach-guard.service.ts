@@ -21,6 +21,7 @@ export interface OutreachGuardConfig {
   autoCallNewRows: boolean;
   autoWaAfterCall: boolean;
   callDelayMinutes: number;
+  callDelaySeconds: number;
   waDelayMinutes: number;
   cutoffCreatedAt: string;
   allowedPhones: string[];
@@ -44,7 +45,8 @@ export class OutreachGuardService {
         allowed_phones JSONB NOT NULL DEFAULT '[]'::jsonb,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-      ALTER TABLE ai_outreach_guard ADD COLUMN IF NOT EXISTS call_delay_minutes NUMERIC(6,2) NOT NULL DEFAULT 4.5;
+      ALTER TABLE ai_outreach_guard ADD COLUMN IF NOT EXISTS call_delay_minutes NUMERIC(8,3) NOT NULL DEFAULT 4.5;
+      ALTER TABLE ai_outreach_guard ADD COLUMN IF NOT EXISTS call_delay_seconds NUMERIC(8,2);
       ALTER TABLE ai_outreach_guard ADD COLUMN IF NOT EXISTS wa_delay_minutes NUMERIC(6,2) NOT NULL DEFAULT 10;
 
       INSERT INTO ai_outreach_guard (id, wall_enabled, strict_allowlist_only, auto_call_new_rows, auto_wa_after_call, cutoff_created_at, allowed_phones)
@@ -97,13 +99,18 @@ export class OutreachGuardService {
     const res = await pool.query(`SELECT * FROM ai_outreach_guard WHERE id = 'GLOBAL' LIMIT 1`);
     const row = res.rows[0] || {};
     const phones = Array.isArray(row.allowed_phones) ? row.allowed_phones : [];
+    const delaySec =
+      row.call_delay_seconds != null
+        ? Math.max(1, Number(row.call_delay_seconds))
+        : Math.max(1, Math.round(Number(row.call_delay_minutes ?? 4.5) * 60));
     return {
       wallEnabled: row.wall_enabled !== false,
       strictAllowlistOnly: Boolean(row.strict_allowlist_only),
       autoCallNewRows: row.auto_call_new_rows !== false,
       autoWaAfterCall: row.auto_wa_after_call !== false,
-      callDelayMinutes: Math.max(0.1, Number(row.call_delay_minutes ?? 4.5)),
-      waDelayMinutes: Math.max(0.1, Number(row.wa_delay_minutes ?? 10)),
+      callDelayMinutes: Number((delaySec / 60).toFixed(3)),
+      callDelaySeconds: delaySec,
+      waDelayMinutes: Math.max(0.01, Number(row.wa_delay_minutes ?? 10)),
       cutoffCreatedAt: row.cutoff_created_at ? new Date(row.cutoff_created_at).toISOString() : new Date().toISOString(),
       allowedPhones: phones.map((p: any) => normalizePhone10(String(p))).filter((p: string) => p.length === 10),
     };
@@ -141,6 +148,7 @@ export class OutreachGuardService {
     autoCallNewRows?: boolean;
     autoWaAfterCall?: boolean;
     callDelayMinutes?: number;
+    callDelaySeconds?: number;
     waDelayMinutes?: number;
     allowedPhones?: string[] | string;
     lockCurrentDataNow?: boolean;
@@ -151,13 +159,16 @@ export class OutreachGuardService {
     const nextStrict = input.strictAllowlistOnly !== undefined ? input.strictAllowlistOnly : cur.strictAllowlistOnly;
     const nextAutoCall = input.autoCallNewRows !== undefined ? input.autoCallNewRows : cur.autoCallNewRows;
     const nextAutoWa = input.autoWaAfterCall !== undefined ? input.autoWaAfterCall : cur.autoWaAfterCall;
-    const nextCallDelay =
-      input.callDelayMinutes !== undefined && !Number.isNaN(Number(input.callDelayMinutes))
-        ? Math.max(0.1, Math.min(1440, Number(input.callDelayMinutes)))
-        : cur.callDelayMinutes;
+    const nextCallDelaySec =
+      input.callDelaySeconds !== undefined && !Number.isNaN(Number(input.callDelaySeconds))
+        ? Math.max(1, Math.min(86400, Math.round(Number(input.callDelaySeconds))))
+        : input.callDelayMinutes !== undefined && !Number.isNaN(Number(input.callDelayMinutes))
+          ? Math.max(1, Math.min(86400, Math.round(Number(input.callDelayMinutes) * 60)))
+          : cur.callDelaySeconds;
+    const nextCallDelay = Number((nextCallDelaySec / 60).toFixed(3));
     const nextWaDelay =
       input.waDelayMinutes !== undefined && !Number.isNaN(Number(input.waDelayMinutes))
-        ? Math.max(0.1, Math.min(1440, Number(input.waDelayMinutes)))
+        ? Math.max(0.01, Math.min(1440, Number(input.waDelayMinutes)))
         : cur.waDelayMinutes;
     const nextPhones =
       input.allowedPhones !== undefined ? this.parsePhoneList(input.allowedPhones) : cur.allowedPhones;
@@ -169,22 +180,23 @@ export class OutreachGuardService {
            auto_call_new_rows = $3,
            auto_wa_after_call = $4,
            call_delay_minutes = $5,
+           call_delay_seconds = $9,
            wa_delay_minutes = $6,
            allowed_phones = $7::jsonb,
            cutoff_created_at = CASE WHEN $8 THEN NOW() ELSE cutoff_created_at END,
            updated_at = NOW()
        WHERE id = 'GLOBAL'`,
-      [nextWall, nextStrict, nextAutoCall, nextAutoWa, nextCallDelay, nextWaDelay, JSON.stringify(nextPhones), Boolean(input.lockCurrentDataNow)]
+      [nextWall, nextStrict, nextAutoCall, nextAutoWa, nextCallDelay, nextWaDelay, JSON.stringify(nextPhones), Boolean(input.lockCurrentDataNow), nextCallDelaySec]
     );
 
     // Reschedule pending No-Payment leads dynamically when testing timing is adjusted
-    if (input.callDelayMinutes !== undefined) {
+    if (input.callDelayMinutes !== undefined || input.callDelaySeconds !== undefined) {
       await pool
         .query(
           `UPDATE no_payment_leads
            SET call_scheduled_at = form_filled_at + ($1 * INTERVAL '1 second'), updated_at = NOW()
            WHERE converted_to_razorpay = FALSE AND ai_call_status = 'SCHEDULED'`,
-          [Math.round(nextCallDelay * 60)]
+          [nextCallDelaySec]
         )
         .catch(() => null);
     }

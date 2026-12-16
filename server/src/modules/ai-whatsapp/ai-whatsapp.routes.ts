@@ -118,6 +118,7 @@ export async function aiWhatsappRoutes(app: FastifyInstance) {
       autoCallNewRows?: boolean;
       autoWaAfterCall?: boolean;
       callDelayMinutes?: number;
+      callDelaySeconds?: number;
       waDelayMinutes?: number;
       allowedPhones?: string[] | string;
       lockCurrentDataNow?: boolean;

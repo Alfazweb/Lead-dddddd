@@ -559,7 +559,7 @@ export const JourneyFilterBar: React.FC<JourneyFilterBarProps> = ({
           ) : mode === 'AI_CRM' && onAiTabChange ? (
             (
               [
-                { id: 'FAILED_UNCALLED', label: 'Uncalled Failed Queue', count: aiCounts?.failedUncalled, alert: true },
+                { id: 'FAILED_UNCALLED', label: 'Recovery Queue', count: aiCounts?.failedUncalled, alert: true },
                 { id: 'ALL', label: 'All Journeys', count: aiCounts?.all ?? summary.totalJourneys },
                 { id: 'AI_CALLED', label: 'AI Called', count: aiCounts?.aiCalled ?? summary.aiCalledJourneys },
                 { id: 'AI_LINK_SENT', label: 'WA Link Sent', count: aiCounts?.waLinkSent },

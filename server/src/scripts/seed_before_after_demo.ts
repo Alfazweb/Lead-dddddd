@@ -1098,10 +1098,11 @@ async function run() {
             const engineRoll = rng();
             const aiCallThreshold = prof.aiCallWinShare / Math.max(0.1, prof.aiCallWinShare + prof.waWinShare);
             if (engineRoll < aiCallThreshold) {
+              const isInboundCb = rng() < 0.16;
               aiCallStatus = 'RECOVERED_BY_AI';
               aiCallAttempts = 1;
               aiCallDuration = 55 + Math.floor(rng() * 95);
-              aiCallOutcome = 'Payment Recovered on AI Call';
+              aiCallOutcome = isInboundCb ? 'Inbound Callback · Payment Recovered on AI Call' : 'Payment Recovered on AI Call';
               aiCallSummary = `AiTeleMate called within 45s after ${FAIL_REASONS[0]}; resolved doubt & closed ${prof.label}.`;
               aiRecoveredInr = ticketAmount;
               aiLinkSent = true;
@@ -1116,9 +1117,9 @@ async function run() {
               aiCallStatus = 'NO_ANSWER';
               aiCallAttempts = 1;
               aiCallDuration = 12;
-              aiCallOutcome = 'Handed off to WhatsApp AI Mate';
+              aiCallOutcome = 'Unanswered · Handed off to WhatsApp AI Mate';
               aiCallSummary = 'Call busy -> WhatsApp AI Mate initiated 2-way Hinglish recovery chat.';
-              aiLinkSent = true;
+              aiLinkSent = false;
               aiSentiment = 'Positive';
               aiLeadCategory = 'Warm';
               aiLeadScore = 76 + Math.floor(rng() * 16);
@@ -1131,10 +1132,13 @@ async function run() {
             // Small remaining unresolved failed pool for realistic funnel (~16%)
             finalStatus = 'FAILED';
             failedCount = 1;
-            aiCallStatus = rng() < 0.6 ? 'CONNECTED' : 'FOLLOW_UP';
+            const isConn = rng() < 0.7;
+            const isInboundCb = isConn && rng() < 0.25;
+            aiCallStatus = isConn ? 'CONNECTED' : 'FOLLOW_UP';
             aiCallAttempts = 1;
             aiCallDuration = 35 + Math.floor(rng() * 45);
-            aiCallOutcome = 'Callback Scheduled';
+            aiCallOutcome = isInboundCb ? 'Inbound Callback · Pending Payment' : 'Callback Scheduled';
+            aiLinkSent = isConn && rng() < 0.65;
             aiSentiment = 'Neutral';
             aiLeadCategory = 'Warm';
             aiLeadScore = 62;

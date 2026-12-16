@@ -15,6 +15,7 @@ export class BackgroundScheduler {
   private isProcessing: boolean = false;
   private lastRunTime: number = 0;
   private lastPostCallCheck: number = 0;
+  private lastAutomationCheck: number = 0;
   private cronMinuteCache = new Map<string, string>();
 
   /**
@@ -46,13 +47,16 @@ export class BackgroundScheduler {
     const now = Date.now();
     const intervalMs = this.getRequiredIntervalMs();
 
-    // Always evaluate due Automation Hub WhatsApp schedules every 60s tick
-    await this.runScheduledAutomationsIST().catch((e) =>
-      console.warn('[Scheduler Automation Tick]:', e?.message || e)
-    );
+    // Evaluate Automation Hub WhatsApp schedules every 30s
+    if (now - this.lastAutomationCheck >= 30_000) {
+      this.lastAutomationCheck = now;
+      await this.runScheduledAutomationsIST().catch((e) =>
+        console.warn('[Scheduler Automation Tick]:', e?.message || e)
+      );
+    }
 
-    // Check post-call unconverted live rows & No-Payment 4.5m/10m pipeline every 30s
-    if (now - this.lastPostCallCheck >= 30_000) {
+    // Check post-call unconverted live rows & No-Payment pipeline every 5s for instant 1s+ responsiveness
+    if (now - this.lastPostCallCheck >= 5_000) {
       this.lastPostCallCheck = now;
       await aiWhatsappService.processPendingPostCallFollowups().catch((e) =>
         console.warn('[Scheduler Post-Call WA Followup]:', e?.message || e)
@@ -216,14 +220,14 @@ export class BackgroundScheduler {
   }
 
   /**
-   * Start scheduler loop (evaluates cron schedules every 15 seconds for minute-exact triggers)
+   * Start scheduler loop (5s tick for low-latency AI calls & post-call WhatsApp triggers)
    */
   start(): void {
     if (this.timer) return;
     console.log('[Scheduler] Background job scheduler initialized.');
     this.timer = setInterval(() => {
       this.runScheduledTasks().catch((err) => console.error('[Scheduler Uncaught]', err));
-    }, 15000);
+    }, 5000);
   }
 
   /**

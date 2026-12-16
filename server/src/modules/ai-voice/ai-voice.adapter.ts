@@ -759,9 +759,20 @@ export class AiTelemateProviderAdapter implements AiVoiceProviderAdapter {
     const headers = this.headers(creds);
     const base = this.base(creds);
 
-    // Resolve live caller ID (prioritize +919429391615 or requested phoneNumberId)
+const lastSyncedScriptSigByAgent = new Map<string, string>();
+const cachedPhonePoolByKey = new Map<string, { phoneNumberId: string; telephonyConfigId?: string; ts: number }>();
+
+    // Resolve live caller ID (prioritize +919429391615 or requested phoneNumberId, cached 5m for sub-second launch)
     let phoneNumberId = input.phoneNumberId || creds.defaultPhoneNumberId || undefined;
     let telephonyConfigId = input.telephonyConfigId || creds.defaultTelephonyConfigId || undefined;
+    const poolCacheKey = `${base}:${creds.apiKey.slice(-6)}`;
+    if (!phoneNumberId || !telephonyConfigId) {
+      const cachedPool = cachedPhonePoolByKey.get(poolCacheKey);
+      if (cachedPool && Date.now() - cachedPool.ts < 300_000) {
+        phoneNumberId = phoneNumberId || cachedPool.phoneNumberId;
+        telephonyConfigId = telephonyConfigId || cachedPool.telephonyConfigId;
+      }
+    }
     if (!phoneNumberId || !telephonyConfigId) {
       const phRes = await fetchJson(`${base}/phone-numbers`, { headers });
       const list: any[] = phRes.ok && Array.isArray(phRes.data?.data) ? phRes.data.data : [];
@@ -772,6 +783,7 @@ export class AiTelemateProviderAdapter implements AiVoiceProviderAdapter {
       if (chosen) {
         phoneNumberId = chosen.id;
         telephonyConfigId = telephonyConfigId || chosen.phoneConfigId;
+        cachedPhonePoolByKey.set(poolCacheKey, { phoneNumberId: chosen.id, telephonyConfigId, ts: Date.now() });
       }
     }
 
@@ -779,55 +791,59 @@ export class AiTelemateProviderAdapter implements AiVoiceProviderAdapter {
     const meta = (input.contacts?.[0]?.metadata || {}) as Record<string, any>;
     const hasMetaScript = Boolean(meta.product_plan || meta.amount_inr || input.customPrompt?.trim());
     if (hasMetaScript && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(input.agentId)) {
-      const detail = await this.getAgentDetail(creds, input.agentId).catch(() => null);
-      if (detail && Array.isArray(detail.nodes) && detail.nodes.length > 0) {
-        const custName = String(input.contacts?.[0]?.name || '{{customer_name}}').trim() || '{{customer_name}}';
-        const brand = String(meta.brand_name || 'GlobalInch AI Palmistry');
-        const product = String(meta.product_plan || 'AI Palm Reading & Destiny Blueprint');
-        const price = Number(meta.amount_inr || 999);
-        const isNoPay = Boolean(meta.is_no_payment);
-        const greetingLine = isNoPay
-          ? `Namaste ${custName} ji, main Rahul bol raha hu ${brand} se. Aapne abhi ₹${price} ki ${product} report ke liye details fill ki thi — kya main aapko report complete karne ke liye WhatsApp par payment link bhej du?`
-          : `Namaste ${custName} ji, main Rahul bol raha hu ${brand} se. Aapki ₹${price} ki ${product} ki payment fail ho gayi hai — kya aap payment dobara complete karna chahte hain?`;
-        const startPrompt = `Greet politely in concise male Hindi/Hinglish: "${greetingLine}" Wait for reply.`;
-        const globalRulePrompt = `Tum Rahul ho — ${brand} ke male support advisor (Product: ${product}, Price: ₹${price}). Voice male hai, isliye hamesha male grammar use karo ("bol raha hu", "bhej raha hu"). Sirf ${product} aur exact price ₹${price} ki hi baat karo (kabhi ₹1,499 ya kisi aur product ka naam mat lo jab tak price ₹${price} na ho). Overfriendly ya lambi baatein mat karo — bilkul seedhi, respectful aur kaam ki baat 1-2 short sentences mein bolo. NEVER claim "link bhej diya hai" BEFORE calling send_live_payment_link_whatsapp_v3 and receiving delivered: true.${input.customPrompt?.trim() ? `\n\nContext Note: ${input.customPrompt.trim()}` : ''}`;
+      const custName = String(input.contacts?.[0]?.name || '{{customer_name}}').trim() || '{{customer_name}}';
+      const brand = String(meta.brand_name || 'GlobalInch AI Palmistry');
+      const product = String(meta.product_plan || 'AI Palm Reading & Destiny Blueprint');
+      const price = Number(meta.amount_inr || 999);
+      const isNoPay = Boolean(meta.is_no_payment);
+      const scriptSig = `${custName}|${brand}|${product}|${price}|${isNoPay}|${input.customPrompt || ''}`;
+      if (lastSyncedScriptSigByAgent.get(input.agentId) !== scriptSig) {
+        const detail = await this.getAgentDetail(creds, input.agentId).catch(() => null);
+        if (detail && Array.isArray(detail.nodes) && detail.nodes.length > 0) {
+          const greetingLine = isNoPay
+            ? `Namaste ${custName} ji, main Rahul bol raha hu ${brand} se. Aapne abhi ₹${price} ki ${product} report ke liye details fill ki thi — kya main aapko report complete karne ke liye WhatsApp par payment link bhej du?`
+            : `Namaste ${custName} ji, main Rahul bol raha hu ${brand} se. Aapki ₹${price} ki ${product} ki payment fail ho gayi hai — kya aap payment dobara complete karna chahte hain?`;
+          const startPrompt = `Greet politely in concise male Hindi/Hinglish: "${greetingLine}" Wait for reply.`;
+          const globalRulePrompt = `Tum Rahul ho — ${brand} ke male support advisor (Product: ${product}, Price: ₹${price}). Voice male hai, isliye hamesha male grammar use karo ("bol raha hu", "bhej raha hu"). Sirf ${product} aur exact price ₹${price} ki hi baat karo (kabhi ₹1,499 ya kisi aur product ka naam mat lo jab tak price ₹${price} na ho). Overfriendly ya lambi baatein mat karo — bilkul seedhi, respectful aur kaam ki baat 1-2 short sentences mein bolo. NEVER claim "link bhej diya hai" BEFORE calling send_live_payment_link_whatsapp_v3 and receiving delivered: true.${input.customPrompt?.trim() ? `\n\nContext Note: ${input.customPrompt.trim()}` : ''}`;
 
-        const patchedNodes = detail.nodes.map((n: any) => {
-          if (n.type === 'startCall' || n.id === 'startCall' || n.data?.is_start) {
-            return {
-              ...n,
-              data: {
-                ...(n.data || {}),
-                greeting_type: 'custom',
-                greeting: greetingLine,
-                prompt: startPrompt,
-              },
-            };
-          }
-          if (n.type === 'globalNode' || n.id === 'globalNode') {
-            return {
-              ...n,
-              data: {
-                ...(n.data || {}),
-                prompt: globalRulePrompt,
-              },
-            };
-          }
-          return n;
-        });
+          const patchedNodes = detail.nodes.map((n: any) => {
+            if (n.type === 'startCall' || n.id === 'startCall' || n.data?.is_start) {
+              return {
+                ...n,
+                data: {
+                  ...(n.data || {}),
+                  greeting_type: 'custom',
+                  greeting: greetingLine,
+                  prompt: startPrompt,
+                },
+              };
+            }
+            if (n.type === 'globalNode' || n.id === 'globalNode') {
+              return {
+                ...n,
+                data: {
+                  ...(n.data || {}),
+                  prompt: globalRulePrompt,
+                },
+              };
+            }
+            return n;
+          });
 
-        await this.saveAgent(creds, {
-          id: input.agentId,
-          name: '__KEEP_NAME__',
-          prompt: startPrompt,
-          activityDescription: startPrompt,
-          globalPrompt: globalRulePrompt,
-          greeting: greetingLine,
-          greetingType: 'custom',
-          workflowNodes: patchedNodes,
-          workflowEdges: detail.edges || [],
-          publishNow: true,
-        }).catch(() => null);
+          const saved = await this.saveAgent(creds, {
+            id: input.agentId,
+            name: '__KEEP_NAME__',
+            prompt: startPrompt,
+            activityDescription: startPrompt,
+            globalPrompt: globalRulePrompt,
+            greeting: greetingLine,
+            greetingType: 'custom',
+            workflowNodes: patchedNodes,
+            workflowEdges: detail.edges || [],
+            publishNow: true,
+          }).catch(() => null);
+          if (saved?.ok) lastSyncedScriptSigByAgent.set(input.agentId, scriptSig);
+        }
       }
     }
 

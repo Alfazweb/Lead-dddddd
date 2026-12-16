@@ -152,7 +152,7 @@ export class NoPaymentLeadsService {
     );
 
     const guardCfg = await outreachGuardService.getConfig();
-    const callDelaySec = Math.round((guardCfg.callDelayMinutes || 4.5) * 60);
+    const callDelaySec = Math.max(1, Math.round(guardCfg.callDelaySeconds ?? (guardCfg.callDelayMinutes || 4.5) * 60));
     const cleanFunnel = String(input.landingFunnel || 'palmistry').replace(/^\/+/, '');
     const custName = (input.customerName || '').trim() || 'Website Visitor';
 
@@ -252,7 +252,13 @@ export class NoPaymentLeadsService {
         callDelaySec,
       ]
     );
-    return { ok: true, lead: res.rows[0] };
+    const leadRow = res.rows[0];
+    if (callDelaySec <= 120 && d10.length >= 10) {
+      setTimeout(() => {
+        void this.processDueNoPaymentPipeline().catch(() => null);
+      }, Math.max(300, callDelaySec * 1000 + 80));
+    }
+    return { ok: true, lead: leadRow };
   }
 
   async markMovedToRazorpay(
@@ -765,10 +771,22 @@ export class NoPaymentLeadsService {
    * Background AI Call (max 2 attempts on no-answer) + Post-Call WhatsApp pipeline for No-Payment Leads.
    * Strictly gated by Outreach Safety Wall so historical/protected rows are NEVER touched!
    */
+  private pipelineRunning = false;
+
   async processDueNoPaymentPipeline() {
+    if (this.pipelineRunning) return;
+    this.pipelineRunning = true;
+    try {
+      await this.runDueNoPaymentPipelineInternal();
+    } finally {
+      this.pipelineRunning = false;
+    }
+  }
+
+  private async runDueNoPaymentPipelineInternal() {
     await this.ensureTable();
     const guardCfg = await outreachGuardService.getConfig();
-    const callDelaySec = Math.round((guardCfg.callDelayMinutes || 4.5) * 60);
+    const callDelaySec = Math.max(1, Math.round(guardCfg.callDelaySeconds ?? (guardCfg.callDelayMinutes || 4.5) * 60));
 
     // 1) Process Call #1 (scheduled) & Call #2 (retry_scheduled, hard cap max 2 calls)
     const dueCalls = await pool.query(
@@ -848,7 +866,7 @@ export class NoPaymentLeadsService {
       );
     }
 
-    // 2) Check Call #1 & Call #2 outcomes (>=45s after dial):
+    // 2) Check Call #1 & Call #2 outcomes (>=25s after dial for fast transitions):
     // - Call #1 NO_ANSWER -> schedule Retry #2 (max 2 calls)
     // - Call #1 CONNECTED or Call #2 finished -> immediately trigger WA check (NOW)
     const checkActiveCalls = await pool.query(
@@ -856,7 +874,7 @@ export class NoPaymentLeadsService {
        WHERE converted_to_razorpay = FALSE
          AND ai_call_status IN ('DISPATCHED', 'DISPATCHED_FINAL')
          AND wa_followup_scheduled_at IS NULL
-         AND ai_last_called_at <= NOW() - INTERVAL '45 seconds'
+         AND ai_last_called_at <= NOW() - INTERVAL '25 seconds'
        LIMIT 10`
     );
 
@@ -879,7 +897,7 @@ export class NoPaymentLeadsService {
            WHERE id = $1`,
           [row.id]
         );
-      } else if (attempts < 2 && (outcome === 'NO_ANSWER' || elapsedMs > 120_000)) {
+      } else if (attempts < 2 && (outcome === 'NO_ANSWER' || elapsedMs > 90_000)) {
         // Customer didn't answer Call #1 -> schedule ONE final retry (Call #2)
         await pool.query(
           `UPDATE no_payment_leads
@@ -888,9 +906,9 @@ export class NoPaymentLeadsService {
                call_scheduled_at = NOW() + ($2 * INTERVAL '1 second'),
                updated_at = NOW()
            WHERE id = $1`,
-          [row.id, Math.max(30, callDelaySec)]
+          [row.id, Math.max(15, Math.min(callDelaySec, 30))]
         );
-      } else if (attempts >= 2 && (outcome === 'NO_ANSWER' || elapsedMs > 120_000)) {
+      } else if (attempts >= 2 && (outcome === 'NO_ANSWER' || elapsedMs > 90_000)) {
         // Call #2 finished without answer -> immediately hand off to WhatsApp
         await pool.query(
           `UPDATE no_payment_leads
